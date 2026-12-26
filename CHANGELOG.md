@@ -6,6 +6,17 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
 
 ### Added
 
+- `BodySettings::max_linear_velocity` and `max_angular_velocity` set a body's own velocity
+  maxima (Jolt `mMaxLinearVelocity`, `mMaxAngularVelocity`), up to the new
+  `limits::MAX_BODY_LINEAR_VELOCITY` (10 000 m/s) and `limits::MAX_BODY_ANGULAR_VELOCITY`
+  (1 000 rad/s). A body's initial velocity is checked against its own maxima.
+
+### Changed
+
+- `BodyMut::set_linear_velocity` and `set_angular_velocity` accept velocities up to the new
+  ceilings and Jolt clamps them to the body's maxima, instead of refusing anything above Jolt's
+  default maxima.
+
 - `oxi-jolt` re-exports `oxijolt` under the Rust name `oxi_jolt` and forwards its Cargo features.
 
 ## 2.0.1 — 2026-12-15

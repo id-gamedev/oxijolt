@@ -10,10 +10,7 @@ use super::load::{
     length, point_torque, read_load, require, soft_body_force, sum, Load, PointTorque,
 };
 use super::{with_locked_body, with_read_locked_body, Activation, AllowedDofs, BodyId, MotionType};
-use crate::limits::{
-    self, is_angular_velocity, is_in_frame, is_linear_velocity, ANGULAR_VELOCITY_RULE,
-    LINEAR_VELOCITY_RULE, POSITION_RULE,
-};
+use crate::limits::{self, is_in_frame, POSITION_RULE};
 use crate::math::ROTATION_RULE;
 use crate::{BodyError, PhysicsWorld, Quat, RVec3, Vec3};
 
@@ -360,8 +357,9 @@ impl BodyMut<'_> {
         Ok(())
     }
 
-    /// Sets the linear velocity in m/s, finite and at most [`limits::MAX_LINEAR_VELOCITY`] long
-    /// (Jolt would clamp a faster one; it is rejected, as at creation). Wakes the body when the
+    /// Sets the linear velocity in m/s, finite and at most [`limits::MAX_BODY_LINEAR_VELOCITY`]
+    /// long; Jolt clamps it to the body's
+    /// [`max_linear_velocity`](crate::BodySettings::max_linear_velocity). Wakes the body when the
     /// velocity is not near zero.
     ///
     /// Fails with [`BodyError::NotRigidBody`] for a soft body, whose velocity is stored per vertex
@@ -369,21 +367,28 @@ impl BodyMut<'_> {
     /// [`SoftBodyMut::set_vertex_velocity`](crate::SoftBodyMut::set_vertex_velocity).
     pub fn set_linear_velocity(&mut self, velocity: Vec3) -> Result<(), BodyError> {
         self.reject_soft_body()?;
-        require(is_linear_velocity(velocity), LINEAR_VELOCITY_RULE)?;
+        require(
+            limits::is_body_linear_velocity(velocity),
+            limits::BODY_LINEAR_VELOCITY_RULE,
+        )?;
         let velocity = velocity.to_jph();
         // SAFETY: as in `set_position`.
         unsafe { JPH_BodyInterface_SetLinearVelocity(self.interface(), self.id.raw, &velocity) };
         Ok(())
     }
 
-    /// Sets the angular velocity in rad/s, finite and at most [`limits::MAX_ANGULAR_VELOCITY`]
-    /// long (Jolt would clamp a faster one; it is rejected, as at creation). Wakes the body when
+    /// Sets the angular velocity in rad/s, finite and at most
+    /// [`limits::MAX_BODY_ANGULAR_VELOCITY`] long; Jolt clamps it to the body's
+    /// [`max_angular_velocity`](crate::BodySettings::max_angular_velocity). Wakes the body when
     /// the velocity is not near zero.
     ///
     /// Fails with [`BodyError::NotRigidBody`] for a soft body, which Jolt ignores this for.
     pub fn set_angular_velocity(&mut self, velocity: Vec3) -> Result<(), BodyError> {
         self.reject_soft_body()?;
-        require(is_angular_velocity(velocity), ANGULAR_VELOCITY_RULE)?;
+        require(
+            limits::is_body_angular_velocity(velocity),
+            limits::BODY_ANGULAR_VELOCITY_RULE,
+        )?;
         let mut velocity = velocity.to_jph();
         // SAFETY: as in `set_position`.
         unsafe {

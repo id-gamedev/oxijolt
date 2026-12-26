@@ -5,8 +5,7 @@ use std::fmt;
 use oxijolt_sys::*;
 
 use crate::limits::{
-    self, check_provided_inertia, is_angular_velocity, is_friction, is_gravity_factor, is_in_frame,
-    is_linear_velocity, is_mass,
+    self, check_provided_inertia, is_friction, is_gravity_factor, is_in_frame, is_mass,
 };
 use crate::math::{is_finite_non_negative, ROTATION_RULE};
 use crate::owned::{JoltObject, Owned};
@@ -182,6 +181,8 @@ pub struct BodySettings {
     rotation: Quat,
     linear_velocity: Vec3,
     angular_velocity: Vec3,
+    max_linear_velocity: f32,
+    max_angular_velocity: f32,
     friction: f32,
     restitution: f32,
     linear_damping: f32,
@@ -209,6 +210,8 @@ impl Default for BodySettings {
             rotation: Quat::IDENTITY,
             linear_velocity: Vec3::ZERO,
             angular_velocity: Vec3::ZERO,
+            max_linear_velocity: limits::MAX_LINEAR_VELOCITY,
+            max_angular_velocity: limits::MAX_ANGULAR_VELOCITY,
             friction: 0.2,
             restitution: 0.0,
             linear_damping: 0.05,
@@ -321,21 +324,43 @@ impl BodySettings {
         self
     }
 
-    /// Initial linear velocity in m/s, finite and at most [`limits::MAX_LINEAR_VELOCITY`] long
-    /// (Jolt's own length, Jolt's default maximum); zero for a static body that may move.
-    /// Default zero.
+    /// Initial linear velocity in m/s, finite and at most
+    /// [`max_linear_velocity`](Self::max_linear_velocity) long (Jolt's own length); zero for a
+    /// static body that may move. Default zero.
     #[must_use]
     pub fn linear_velocity(mut self, value: Vec3) -> Self {
         self.linear_velocity = value;
         self
     }
 
-    /// Initial angular velocity in rad/s, finite and at most [`limits::MAX_ANGULAR_VELOCITY`]
-    /// long (Jolt's own length, Jolt's default maximum); zero for a static body that may move.
-    /// Default zero.
+    /// Initial angular velocity in rad/s, finite and at most
+    /// [`max_angular_velocity`](Self::max_angular_velocity) long (Jolt's own length); zero for a
+    /// static body that may move. Default zero.
     #[must_use]
     pub fn angular_velocity(mut self, value: Vec3) -> Self {
         self.angular_velocity = value;
+        self
+    }
+
+    /// The body's largest linear velocity in m/s, above 0 and at most
+    /// [`limits::MAX_BODY_LINEAR_VELOCITY`]: Jolt clamps the body's velocity to it every step and
+    /// on every velocity set through [`BodyMut`](crate::BodyMut) (Jolt
+    /// `BodyCreationSettings::mMaxLinearVelocity`). Lower it to cap a body's speed, raise it for
+    /// projectiles. Default [`limits::MAX_LINEAR_VELOCITY`], Jolt's default.
+    #[must_use]
+    pub fn max_linear_velocity(mut self, value: f32) -> Self {
+        self.max_linear_velocity = value;
+        self
+    }
+
+    /// The body's largest angular velocity in rad/s, above 0 and at most
+    /// [`limits::MAX_BODY_ANGULAR_VELOCITY`]; Jolt clamps to it like
+    /// [`max_linear_velocity`](Self::max_linear_velocity) (Jolt
+    /// `BodyCreationSettings::mMaxAngularVelocity`). Default [`limits::MAX_ANGULAR_VELOCITY`],
+    /// Jolt's default.
+    #[must_use]
+    pub fn max_angular_velocity(mut self, value: f32) -> Self {
+        self.max_angular_velocity = value;
         self
     }
 
@@ -596,11 +621,17 @@ impl BodySettings {
         if !self.rotation.is_valid_rotation() {
             return invalid(ROTATION_RULE);
         }
-        if !is_linear_velocity(self.linear_velocity) {
-            return invalid(limits::LINEAR_VELOCITY_RULE);
+        if !limits::is_max_linear_velocity(self.max_linear_velocity) {
+            return invalid(limits::MAX_LINEAR_VELOCITY_RULE);
         }
-        if !is_angular_velocity(self.angular_velocity) {
-            return invalid(limits::ANGULAR_VELOCITY_RULE);
+        if !limits::is_max_angular_velocity(self.max_angular_velocity) {
+            return invalid(limits::MAX_ANGULAR_VELOCITY_RULE);
+        }
+        if !limits::is_velocity_within(self.linear_velocity, self.max_linear_velocity) {
+            return invalid(limits::INITIAL_LINEAR_VELOCITY_RULE);
+        }
+        if !limits::is_velocity_within(self.angular_velocity, self.max_angular_velocity) {
+            return invalid(limits::INITIAL_ANGULAR_VELOCITY_RULE);
         }
         if !is_friction(self.friction) {
             return invalid(limits::FRICTION_RULE);
@@ -756,6 +787,8 @@ impl CreationSettings {
         unsafe {
             JPH_BodyCreationSettings_SetLinearVelocity(ptr, &linear_velocity);
             JPH_BodyCreationSettings_SetAngularVelocity(ptr, &angular_velocity);
+            JPH_BodyCreationSettings_SetMaxLinearVelocity(ptr, settings.max_linear_velocity);
+            JPH_BodyCreationSettings_SetMaxAngularVelocity(ptr, settings.max_angular_velocity);
             JPH_BodyCreationSettings_SetFriction(ptr, settings.friction);
             JPH_BodyCreationSettings_SetRestitution(ptr, settings.restitution);
             JPH_BodyCreationSettings_SetLinearDamping(ptr, settings.linear_damping);

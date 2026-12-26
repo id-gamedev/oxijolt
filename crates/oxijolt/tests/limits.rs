@@ -235,10 +235,10 @@ fn body_setters_are_bounded_and_rejection_changes_nothing() {
         body.set_position_and_rotation(p, Quat::IDENTITY, Activation::DontActivate)
             .unwrap();
     }
-    for v in on_axes(limits::MAX_LINEAR_VELOCITY) {
+    for v in on_axes(limits::MAX_BODY_LINEAR_VELOCITY) {
         body.set_linear_velocity(v).unwrap();
     }
-    for v in on_axes(limits::MAX_ANGULAR_VELOCITY) {
+    for v in on_axes(limits::MAX_BODY_ANGULAR_VELOCITY) {
         body.set_angular_velocity(v).unwrap();
     }
     let before = body_bits(&world, id);
@@ -251,10 +251,10 @@ fn body_setters_are_bounded_and_rejection_changes_nothing() {
             Activation::DontActivate
         )));
     }
-    for v in on_axes(limits::MAX_LINEAR_VELOCITY.next_up()) {
+    for v in on_axes(limits::MAX_BODY_LINEAR_VELOCITY.next_up()) {
         assert!(body_invalid(body.set_linear_velocity(v)));
     }
-    for v in on_axes(limits::MAX_ANGULAR_VELOCITY.next_up()) {
+    for v in on_axes(limits::MAX_BODY_ANGULAR_VELOCITY.next_up()) {
         assert!(body_invalid(body.set_angular_velocity(v)));
     }
     assert_eq!(body_bits(&world, id), before);
