@@ -45,6 +45,13 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
 
 - `oxi-jolt` re-exports `oxijolt` under the Rust name `oxi_jolt` and forwards its Cargo features.
 
+### Fixed
+
+- The documentation of `SwingTwistConstraintSettings::half_cone_angles` and
+  `ConstraintRef::<SwingTwistConstraint>::half_cone_angles` had the two angles swapped: the normal
+  half angle bounds the swing toward the normal axis (`plane × twist`), a rotation about the plane
+  axis, and the plane half angle the swing toward the plane axis, as Jolt defines them.
+
 ## 2.0.1 — 2026-12-15
 
 ### Fixed

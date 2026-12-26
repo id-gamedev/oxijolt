@@ -942,6 +942,55 @@ fn cone_holds_a_hanging_body_within_its_angle() {
 }
 
 #[test]
+fn the_normal_half_cone_angle_bounds_the_swing_toward_the_normal_axis() {
+    // Twist axis X and plane axis Y: Jolt's normal axis is plane × twist = -Z. The normal half
+    // angle bounds the rotation about the plane axis, which swings the twist axis toward the
+    // normal axis; the plane half angle bounds the rotation about the normal axis, which swings
+    // it toward the plane axis.
+    let swung = |normal: f32, plane: f32, spin: Vec3| {
+        let mut world = world(Vec3::ZERO, 1);
+        let (anchor, body) = anchored_box(&mut world);
+        world
+            .create_constraint(
+                anchor,
+                body,
+                &SwingTwistConstraintSettings::new(RVec3::ZERO, X, Y)
+                    .half_cone_angles(normal, plane)
+                    .twist_limits(0.0, 0.0),
+            )
+            .unwrap();
+        world
+            .body_mut(body)
+            .unwrap()
+            .set_angular_velocity(spin)
+            .unwrap();
+        step(&mut world, 60);
+        // Where the twist axis points now.
+        let q = world.body(body).unwrap().rotation();
+        common::math::rotate(q, [1.0, 0.0, 0.0])
+    };
+    let about_plane_axis = Vec3::new(0.0, 2.0, 0.0);
+    let about_normal_axis = Vec3::new(0.0, 0.0, 2.0);
+    // Normal 0.4, plane 0: the twist axis leans toward ±Z, the normal axis, by up to 0.4 rad, and
+    // not toward Y.
+    let toward_normal = swung(0.4, 0.0, about_plane_axis);
+    assert!(
+        toward_normal[2].abs() > 0.3 && toward_normal[2].abs() < 0.45,
+        "{toward_normal:?}"
+    );
+    let held = swung(0.4, 0.0, about_normal_axis);
+    assert!(held[1].abs() < 0.02, "{held:?}");
+    // Plane 0.4, normal 0: the other way round.
+    let toward_plane = swung(0.0, 0.4, about_normal_axis);
+    assert!(
+        toward_plane[1].abs() > 0.3 && toward_plane[1].abs() < 0.45,
+        "{toward_plane:?}"
+    );
+    let held = swung(0.0, 0.4, about_plane_axis);
+    assert!(held[2].abs() < 0.02, "{held:?}");
+}
+
+#[test]
 fn swing_twist_twist_limit_holds() {
     let mut world = world(Vec3::ZERO, 1);
     let (anchor, body) = anchored_box(&mut world);

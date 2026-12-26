@@ -370,8 +370,11 @@ fn validate_frame(point: RVec3, axis_a: Vec3, axis_b: Vec3) -> Result<(), &'stat
 
 /// A swing-twist constraint (Jolt `SwingTwistConstraintSettings`), the usual shoulder, neck or
 /// spine joint: body 2 twists about the twist axis within `[twist_min, twist_max]`, and the twist
-/// axis swings away from body 1's within a cone (or pyramid) of half angles `normal` (about the
-/// normal axis, `twist × plane`) and `plane` (about the plane axis).
+/// axis swings away from body 1's within a cone (or pyramid) of half angles `normal` (toward the
+/// normal axis `plane × twist`, a rotation about the plane axis) and `plane` (toward the plane
+/// axis, a rotation about the normal axis), Jolt's `mNormalHalfConeAngle` and
+/// `mPlaneHalfConeAngle`. In Jolt's constraint space the twist axis is X, the normal axis Y and
+/// the plane axis Z, so `plane` bounds the swing about Y and `normal` the swing about Z.
 ///
 /// The default is Jolt's: both frames at the origin with twist axis +X and plane axis +Y, a cone
 /// with all limits 0 (locked), no friction and default motors.
@@ -461,8 +464,11 @@ impl SwingTwistConstraintSettings {
         self
     }
 
-    /// Half angles of the swing cone, radians in `[0, π]`: about the normal axis
-    /// (`twist × plane`) and about the plane axis.
+    /// Half angles of the swing cone, radians in `[0, π]` (Jolt `mNormalHalfConeAngle`,
+    /// `mPlaneHalfConeAngle`). `normal` bounds the swing of the twist axis toward the normal
+    /// axis (`plane × twist`), a rotation about the plane axis; `plane` bounds its swing toward
+    /// the plane axis, a rotation about the normal axis. Jolt locks a swing whose half angle is
+    /// below 0.5°.
     #[must_use]
     pub fn half_cone_angles(mut self, normal: f32, plane: f32) -> Self {
         self.normal_half_cone_angle = normal;

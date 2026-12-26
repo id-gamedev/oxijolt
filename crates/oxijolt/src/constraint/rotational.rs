@@ -524,7 +524,9 @@ impl ConstraintRef<'_, SwingTwistConstraint> {
         Vec3::from_jph(value)
     }
 
-    /// The swing half angles about the normal and the plane axis, radians.
+    /// The swing half angles, radians: `normal` toward the normal axis (a rotation about the plane
+    /// axis) and `plane` toward the plane axis (a rotation about the normal axis); see
+    /// [`SwingTwistConstraintSettings::half_cone_angles`](crate::SwingTwistConstraintSettings::half_cone_angles).
     pub fn half_cone_angles(&self) -> (f32, f32) {
         // SAFETY: as in `swing_motor_state`; Jolt's getters are const member reads, joltc
         // declares the handle of the first one mutable.
