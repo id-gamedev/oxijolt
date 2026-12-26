@@ -602,6 +602,10 @@ takes the publication and its constraints keep their attachment points on it, as
 body's new mass properties must pass its constraints' lever-arm and spring checks
 ([constraints.md](constraints.md#bodies)).
 
+Editing a body's compound in place, as Jolt's `MutableCompoundShape` can, is not offered: shapes
+are shared and immutable in oxijolt, and the reasons and what an implementation would need are in
+[design/mutable-compound-in-place.md](design/mutable-compound-in-place.md).
+
 Children are numbered in order. Removing one moves the later ones down by one, and a child count
 that crosses a power of two changes the width of every child index, so a sub-shape id from before a
 publication (a contact removal, a character's ground, a stored hit) may name another child, or
