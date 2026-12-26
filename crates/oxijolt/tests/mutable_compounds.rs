@@ -518,6 +518,7 @@ fn commits_follow_the_body_rules_of_set_shape() {
     assert_refused(&mut world, dynamic, &with(&cube), None);
     world.body_mut(dynamic).unwrap().reset_forces();
 
+    // A dynamic body that constraints use takes a commit that passes their checks.
     let partner = add_cube(&mut world, at(1.5));
     assert!(create_every_kind(&mut world, dynamic, partner)
         .iter()
@@ -528,7 +529,7 @@ fn commits_follow_the_body_rules_of_set_shape() {
             None,
             Activation::Activate
         ),
-        Err(BodyError::UsedByConstraint(dynamic))
+        Ok(())
     );
 
     let cloth = add_cloth(&mut world, at(-50.0), Quat::IDENTITY);

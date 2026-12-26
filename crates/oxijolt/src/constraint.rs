@@ -17,6 +17,7 @@ mod lever;
 mod linear;
 mod path;
 mod pulley;
+mod reshape;
 mod rotational;
 mod slider;
 mod solver;
@@ -33,6 +34,7 @@ pub use linear::{
 };
 pub use path::{HermitePath, HermitePathPoint, PathConstraintSettings, PathRotationConstraint};
 pub use pulley::{PulleyConstraintSettings, PulleyLength};
+pub(crate) use reshape::ReshapedMotion;
 pub use rotational::ConeConstraintSettings;
 pub use slider::SliderConstraintSettings;
 pub(crate) use world::ConstraintEntry;

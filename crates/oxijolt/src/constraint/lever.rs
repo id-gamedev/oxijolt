@@ -30,6 +30,36 @@ pub(crate) struct EffectiveMassBound {
 }
 
 impl EffectiveMassBound {
+    /// The bounds a dynamic body of `inverse_mass` and smallest principal inverse inertia
+    /// `smallest_inverse_inertia` with `dofs` gives: its mass, and its largest principal moment
+    /// when it may rotate about every axis, infinite otherwise
+    /// ([`PhysicsWorld::effective_mass_bound`]).
+    pub(super) fn from_inverses(
+        inverse_mass: f32,
+        smallest_inverse_inertia: f32,
+        dofs: AllowedDofs,
+    ) -> Self {
+        // Shapes and provided inertias give every body a positive inverse inertia, so the
+        // second test is defensive.
+        let rotation = if dofs.contains(AllowedDofs::ROTATIONS) && smallest_inverse_inertia > 0.0 {
+            1.0 / f64::from(smallest_inverse_inertia)
+        } else {
+            f64::INFINITY
+        };
+        Self {
+            translation: 1.0 / f64::from(inverse_mass),
+            rotation,
+        }
+    }
+
+    /// The smaller bound of each part.
+    pub(super) fn min(self, other: Self) -> Self {
+        Self {
+            translation: self.translation.min(other.translation),
+            rotation: self.rotation.min(other.rotation),
+        }
+    }
+
     /// The bound of a `part`.
     pub(crate) fn of(self, part: Part) -> f64 {
         match part {
@@ -39,9 +69,32 @@ impl EffectiveMassBound {
     }
 }
 
+/// Where a world constraint holds a dynamic body: the points within `radius` of the end of
+/// `lever`, a vector from the body's centre of mass in the body's own frame. Jolt keeps a
+/// constraint's points relative to the centre of mass in the body's frame, so the lever
+/// changes only with the shape ([`HeldPoints::shifted`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HeldPoints {
+    pub(super) lever: Vec3,
+    pub(super) radius: f64,
+}
+
+impl HeldPoints {
+    /// The points after the centre of mass moved by `delta` in the body's frame, as Jolt's
+    /// `Constraint::NotifyShapeChanged` moves them: lane by lane in `f32`.
+    pub(crate) fn shifted(self, delta: Vec3) -> Self {
+        let lever = self.lever;
+        Self {
+            lever: Vec3::new(lever.x - delta.x, lever.y - delta.y, lever.z - delta.z),
+            radius: self.radius,
+        }
+    }
+}
+
 /// What every point a world constraint holds a dynamic body by must satisfy: a lever-arm
 /// ratio of at most [`limits::MAX_LEVER_ARM_RATIO`].
-const LEVER_ARM_RULE: &str = "lever-arm ratio must be at most limits::MAX_LEVER_ARM_RATIO";
+pub(super) const LEVER_ARM_RULE: &str =
+    "lever-arm ratio must be at most limits::MAX_LEVER_ARM_RATIO";
 
 /// The pose of a body and, for a dynamic one, its mass properties, as the lever-arm check of
 /// [`PhysicsWorld::create_constraint`] reads them.
@@ -194,17 +247,18 @@ impl LeverMotion {
 /// What every frequency-mode spring of a world constraint must satisfy: the stiffness and
 /// damping derived from the bodies' effective mass are at most
 /// [`limits::MAX_SPRING_COEFFICIENT`].
-const SPRING_BOUND_RULE: &str =
+pub(super) const SPRING_BOUND_RULE: &str =
     "derived spring stiffness or damping exceeds limits::MAX_SPRING_COEFFICIENT";
 
 impl PhysicsWorld {
     /// `Err(InvalidValue)` unless every point where `anchors` hold the dynamic ones of
-    /// `bodies` has a lever-arm ratio of at most [`limits::MAX_LEVER_ARM_RATIO`].
+    /// `bodies` has a lever-arm ratio of at most [`limits::MAX_LEVER_ARM_RATIO`]. Returns where
+    /// the constraint holds each dynamic body, for the checks of a later shape change.
     pub(super) fn check_lever_arms(
         &self,
         bodies: [BodyId; 2],
         anchors: [sealed::Anchor; 2],
-    ) -> Result<(), ConstraintError> {
+    ) -> Result<[Option<HeldPoints>; 2], ConstraintError> {
         let states = bodies.map(|id| {
             with_read_locked_body(self.body_lock_interface, id, |body| {
                 // SAFETY: `body` is locked for reading for the duration of the closure.
@@ -212,7 +266,8 @@ impl PhysicsWorld {
             })
             .unwrap_or_else(|| unreachable!("checked by the caller"))
         });
-        for (state, anchor) in states.iter().zip(anchors) {
+        let mut held = [None; 2];
+        for ((state, anchor), held) in states.iter().zip(anchors).zip(&mut held) {
             let Some(motion) = state.motion else {
                 continue;
             };
@@ -243,8 +298,12 @@ impl PhysicsWorld {
             if !limits::is_lever_arm_ratio(ratio) {
                 return Err(ConstraintError::InvalidValue(LEVER_ARM_RULE));
             }
+            *held = Some(HeldPoints {
+                lever: state.rotation.conjugated().rotate(lever),
+                radius,
+            });
         }
-        Ok(())
+        Ok(held)
     }
 
     /// Upper bounds of the effective mass and inertia the parts of a constraint between
@@ -260,49 +319,43 @@ impl PhysicsWorld {
     /// inertia, and the term about an axis close to a locked one has no lower bound above
     /// Jolt's cut-off of `FLT_MIN`, so such a body bounds nothing there.
     pub(super) fn effective_mass_bound(&self, bodies: [BodyId; 2]) -> EffectiveMassBound {
-        let bound_of = |id| {
-            with_read_locked_body(self.body_lock_interface, id, |body| {
-                // SAFETY: `body` is locked for reading for the duration of the closure. A
-                // dynamic body has motion properties, so the unchecked getter reads a live
-                // member; the getters only read, and `inverse_inertia` is a live local.
-                unsafe {
-                    if !JPH_Body_IsDynamic(body.as_ptr()) {
-                        return None;
-                    }
-                    let motion = JPH_Body_GetMotionProperties(body.as_ptr());
-                    let mut inverse_inertia = crate::Vec3::ZERO.to_jph();
-                    JPH_MotionProperties_GetInverseInertiaDiagonal(motion, &mut inverse_inertia);
-                    let inverse_mass = JPH_MotionProperties_GetInverseMassUnchecked(motion);
-                    let dofs = AllowedDofs::from_jph(JPH_MotionProperties_GetAllowedDOFs(motion));
-                    let smallest = inverse_inertia
-                        .x
-                        .min(inverse_inertia.y)
-                        .min(inverse_inertia.z);
-                    // Shapes and provided inertias give every body a positive inverse inertia,
-                    // so the second test is defensive.
-                    let rotation = if dofs.contains(AllowedDofs::ROTATIONS) && smallest > 0.0 {
-                        1.0 / f64::from(smallest)
-                    } else {
-                        f64::INFINITY
-                    };
-                    Some(EffectiveMassBound {
-                        translation: 1.0 / f64::from(inverse_mass),
-                        rotation,
-                    })
-                }
-            })
-            .unwrap_or_else(|| unreachable!("checked by the caller"))
-        };
         bodies
             .into_iter()
-            .filter_map(bound_of)
-            .reduce(|a, b| EffectiveMassBound {
-                translation: a.translation.min(b.translation),
-                rotation: a.rotation.min(b.rotation),
-            })
+            .filter_map(|id| self.body_mass_bound(id))
+            .reduce(EffectiveMassBound::min)
             .unwrap_or(EffectiveMassBound {
                 translation: 0.0,
                 rotation: 0.0,
             })
+    }
+
+    /// The bounds one body gives the parts of a constraint, `None` unless it is dynamic
+    /// ([`effective_mass_bound`](Self::effective_mass_bound)).
+    pub(super) fn body_mass_bound(&self, id: BodyId) -> Option<EffectiveMassBound> {
+        with_read_locked_body(self.body_lock_interface, id, |body| {
+            // SAFETY: `body` is locked for reading for the duration of the closure. A dynamic
+            // body has motion properties, so the unchecked getter reads a live member; the
+            // getters only read, and `inverse_inertia` is a live local.
+            unsafe {
+                if !JPH_Body_IsDynamic(body.as_ptr()) {
+                    return None;
+                }
+                let motion = JPH_Body_GetMotionProperties(body.as_ptr());
+                let mut inverse_inertia = crate::Vec3::ZERO.to_jph();
+                JPH_MotionProperties_GetInverseInertiaDiagonal(motion, &mut inverse_inertia);
+                let inverse_mass = JPH_MotionProperties_GetInverseMassUnchecked(motion);
+                let dofs = AllowedDofs::from_jph(JPH_MotionProperties_GetAllowedDOFs(motion));
+                let smallest = inverse_inertia
+                    .x
+                    .min(inverse_inertia.y)
+                    .min(inverse_inertia.z);
+                Some(EffectiveMassBound::from_inverses(
+                    inverse_mass,
+                    smallest,
+                    dofs,
+                ))
+            }
+        })
+        .unwrap_or_else(|| unreachable!("checked by the caller"))
     }
 }

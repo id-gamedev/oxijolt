@@ -96,13 +96,21 @@ frame X is the twist or hinge axis, and Y and Z are the swing axes.
   object layers that do not collide.
 - While a constraint exists, `remove_body` refuses its bodies (`BodyError::UsedByConstraint`).
   `constraints_of_body` lists the constraints that hold a body.
-- `BodyMut::set_shape` refuses a kinematic or dynamic body that a constraint uses
-  (`BodyError::UsedByConstraint`). A static body may change shape: its constraints are told how
-  far its centre of mass moved (Jolt `Constraint::NotifyShapeChanged`), so they keep their
-  attachment points in world space, also where a point no longer lies on the new shape. Points
-  given in `ConstraintSpace::LocalToBodyCom` referred to the old centre of mass; a constraint
-  created afterwards uses the new one. Measured rounding of the points is in
-  [bodies.md](bodies.md#shape-and-motion-type-changes).
+- `BodyMut::set_shape` accepts a body that constraints use, whatever its motion type: its
+  constraints are told how far its centre of mass moved (Jolt `Constraint::NotifyShapeChanged`),
+  so they keep their attachment points where they are on the body, also where a point no longer
+  lies on the new shape. Points given in `ConstraintSpace::LocalToBodyCom` referred to the old
+  centre of mass; a constraint created afterwards uses the new one. Measured rounding of the
+  points is in [bodies.md](bodies.md#shape-and-motion-type-changes). For a dynamic body the
+  creation checks below run again with the new mass properties before anything changes: every
+  point a constraint holds the body by must keep a lever-arm ratio of at most
+  `limits::MAX_LEVER_ARM_RATIO`, and every frequency-mode spring and motor the constraints hold now
+  must fit the new effective mass bound; otherwise `set_shape` and `check_shape` fail with
+  `BodyError::InvalidValue` and nothing changes. Afterwards the constraints bound spring changes by
+  the new mass and inertia. Gears and racks and pinions hold no points, and Jolt's own
+  notification leaves them as they are. A vehicle's chassis still refuses shape changes
+  (`BodyError::UsedByVehicle`): the vehicle's checks of its wheels and drivetrain used the chassis'
+  mass and inertia.
 - A new constraint, every setter and `remove_constraint` wake the constraint's bodies that can move,
   so a sleeping body follows the change at the next step.
 
@@ -127,6 +135,9 @@ The settings are checked before anything reaches Jolt, and a failing call change
   refused, the default 2 Hz motor spring of a hinge, swing-twist or six-DOF constraint included.
   Give such a joint stiffness-mode springs (`SpringSettings::StiffnessAndDamping`), or frequency 0
   for a rigid position motor.
+- **Shape changes.** `BodyMut::set_shape` on a dynamic body checks the lever arms and springs of
+  every constraint that uses it again with the new mass properties, and refuses the shape when one
+  fails ([Bodies](#bodies)).
 - **Gear ratios** lie within `1..=limits::MAX_GEAR_RATIO` (10), body 2 being the gear that turns
   slower; swap the bodies for a gear that speeds up, and chain gears for a larger reduction.
   Jolt 5.7 applies the ratio to the torque on body 2 ([limits.md](limits.md#coupling-ratios)).

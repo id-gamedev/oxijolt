@@ -7,7 +7,7 @@ use std::ptr::NonNull;
 use oxijolt_sys::*;
 
 use super::id::{AnyConstraintId, ConstraintId};
-use super::lever::{check_spring, EffectiveMassBound};
+use super::lever::{check_spring, EffectiveMassBound, HeldPoints};
 use super::SpringSettings;
 use crate::body::with_locked_bodies;
 use crate::owned::{JoltObject, Owned};
@@ -266,6 +266,9 @@ pub(crate) struct ConstraintEntry {
     /// Upper bounds of the effective mass (kg) and inertia (kg·m²) the constraint's parts see,
     /// from the bodies at creation; frequency-mode springs are checked against them.
     pub(crate) effective_mass_bound: EffectiveMassBound,
+    /// Where the constraint holds each body that is dynamic, for the lever-arm check of a shape
+    /// change; `None` for a body that is not dynamic and for kinds without points.
+    pub(crate) held: [Option<HeldPoints>; 2],
     /// Raw ids of the constraints this one references.
     pub(crate) references: [Option<u32>; 2],
     /// Raw ids of the constraints that reference this one.
@@ -444,10 +447,10 @@ impl PhysicsWorld {
     ///
     /// Jolt still lets the two bodies collide with each other where their shapes touch. While
     /// the constraint exists, [`remove_body`](Self::remove_body) and the motion type changes of
-    /// [`BodyMut`](crate::BodyMut) refuse its bodies ([`BodyError::UsedByConstraint`]), and so
-    /// do shape changes of a kinematic or dynamic body. A static body may change shape: the
-    /// constraint keeps its attachment points in world space (see
-    /// [`BodyMut::set_shape`](crate::BodyMut::set_shape)). Points given in
+    /// [`BodyMut`](crate::BodyMut) refuse its bodies ([`BodyError::UsedByConstraint`]). Its
+    /// bodies may change shape: the constraint keeps its attachment points where they are on
+    /// each body, and a dynamic body's new mass properties must pass the lever-arm and spring
+    /// checks below (see [`BodyMut::set_shape`](crate::BodyMut::set_shape)). Points given in
     /// [`ConstraintSpace::LocalToBodyCom`] are relative to each body's centre of mass at
     /// creation.
     ///
@@ -479,8 +482,9 @@ impl PhysicsWorld {
     /// ([`SpringSettings::StiffnessAndDamping`]), which are bounded on their own. A part about
     /// an axis that every dynamic body has locked does nothing; Jolt deactivates it. While the
     /// constraint exists, the motion type changes of [`BodyMut`](crate::BodyMut) refuse its
-    /// bodies, and so do the shape changes of its dynamic bodies, so the bounds hold for the
-    /// constraint's life.
+    /// bodies, and a shape change of a dynamic body checks the points and every current spring
+    /// and motor of the constraint against the body's new mass properties and then takes the
+    /// new bounds, so the bounds hold for the constraint's life.
     ///
     /// Fails with [`ConstraintError::InvalidValue`] when a setting or a lever-arm ratio is out of
     /// range, with [`ConstraintError::NotDynamic`] as above, with
@@ -569,9 +573,10 @@ impl PhysicsWorld {
                 return Err(ConstraintError::NotDynamic(body));
             }
         }
-        if let Some(anchors) = settings.anchors() {
-            self.check_lever_arms([body1, body2], anchors)?;
-        }
+        let held = match settings.anchors() {
+            Some(anchors) => self.check_lever_arms([body1, body2], anchors)?,
+            None => [None; 2],
+        };
         let references = settings.references();
         for reference in references.into_iter().flatten() {
             self.constraint_entry(reference)?;
@@ -649,6 +654,7 @@ impl PhysicsWorld {
                 kind: <S::Kind as sealed::Kind>::TYPE,
                 bodies: [body1, body2],
                 effective_mass_bound,
+                held,
                 references,
                 referenced_by: BTreeSet::new(),
             },
@@ -739,18 +745,31 @@ impl PhysicsWorld {
     /// Tells every constraint that uses `body`, in id order and disabled ones too, that the
     /// centre of mass of its shape moved by `delta` in the body's space (new minus old; Jolt
     /// `Constraint::NotifyShapeChanged`), so that each keeps its attachment points in world
-    /// space. Jolt does not do this itself when a shape changes.
+    /// space. Jolt does not do this itself when a shape changes. Also moves the points kept for
+    /// the lever-arm check with them and reads each constraint's effective mass bounds again,
+    /// so call it once the body has its new mass properties.
     pub(crate) fn notify_shape_changed(&mut self, body: BodyId, delta: Vec3) {
-        let Some(ids) = self.constraint_bodies.get(&body.to_raw()) else {
+        let Some(ids) = self.constraint_bodies.get(&body.to_raw()).cloned() else {
             return;
         };
-        let mut delta = delta.to_jph();
+        let mut jolt_delta = delta.to_jph();
         for raw in ids {
-            let constraint = self.constraints[raw].constraint.as_ptr();
+            let entry = &self.constraints[&raw];
+            let constraint = entry.constraint.as_ptr();
             // SAFETY: the world owns the live constraint and is borrowed mutably, and no step
             // runs; `body` is one of the constraint's two bodies (`constraint_bodies`), and the
             // call only rewrites that side's local frame. joltc copies `delta`, a live local.
-            unsafe { JPH_Constraint_NotifyShapeChanged(constraint, body.to_raw(), &mut delta) };
+            unsafe {
+                JPH_Constraint_NotifyShapeChanged(constraint, body.to_raw(), &mut jolt_delta)
+            };
+            let bound = self.effective_mass_bound(entry.bodies);
+            let side = usize::from(entry.bodies[1] == body);
+            let entry = self
+                .constraints
+                .get_mut(&raw)
+                .unwrap_or_else(|| unreachable!("`constraint_bodies` names live constraints"));
+            entry.held[side] = entry.held[side].map(|held| held.shifted(delta));
+            entry.effective_mass_bound = bound;
         }
     }
 

@@ -352,18 +352,7 @@ fn constrained_bodies_keep_their_other_refusals() {
     let point = |x: Real| PointConstraintSettings::new(RVec3::new(x, -0.5, 0.0));
     world.create_constraint(support, held, &point(0.0)).unwrap();
     world.create_constraint(carrier, free, &point(3.0)).unwrap();
-    let saved = world.save_state();
     let other = grown_anchor();
-    for id in [carrier, held, free] {
-        assert_eq!(
-            world
-                .body_mut(id)
-                .unwrap()
-                .set_shape(&other, None, Activation::Activate),
-            Err(BodyError::UsedByConstraint(id))
-        );
-    }
-    world.restore_state(&saved).unwrap();
     assert_eq!(
         world
             .body_mut(support)
@@ -377,6 +366,11 @@ fn constrained_bodies_keep_their_other_refusals() {
     );
     world
         .body_mut(support)
+        .unwrap()
+        .set_shape(&other, None, Activation::Activate)
+        .unwrap(); // A kinematic body that a constraint uses changes shape as a static one does.
+    world
+        .body_mut(carrier)
         .unwrap()
         .set_shape(&other, None, Activation::Activate)
         .unwrap();

@@ -63,6 +63,11 @@ impl AllowedDofs {
         self.0 & 0b111 != 0
     }
 
+    /// Whether at least one rotation axis is free.
+    pub(crate) fn has_rotation(self) -> bool {
+        self.0 & 0b11_1000 != 0
+    }
+
     pub(crate) fn to_jph(self) -> JPH_AllowedDOFs {
         JPH_AllowedDOFs::from(self.0)
     }

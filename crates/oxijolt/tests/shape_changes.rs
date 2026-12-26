@@ -463,25 +463,99 @@ fn set_shape_refuses_pending_forces() {
 }
 
 #[test]
-fn set_shape_refuses_owned_bodies() {
+fn set_shape_accepts_dynamic_bodies_that_every_constraint_kind_uses() {
     let other = lopsided();
     let mut world = world(Vec3::ZERO, 1);
     let first = add_cube(&mut world, RVec3::ZERO);
     let second = add_cube(&mut world, RVec3::new(1.5, 0.0, 0.0));
     let created = create_every_kind(&mut world, first, second);
     assert!(created.iter().all(Result::is_ok), "{created:?}");
-    let saved = world.save_state();
     for id in [first, second] {
-        assert_eq!(
-            world
-                .body_mut(id)
-                .unwrap()
-                .set_shape(&other, None, Activation::Activate),
-            Err(BodyError::UsedByConstraint(id))
-        );
+        let mut body = world.body_mut(id).unwrap();
+        assert_eq!(body.check_shape(&other, None), Ok(()));
+        body.set_shape(&other, None, Activation::Activate).unwrap();
     }
-    world.restore_state(&saved).unwrap();
+    step(&mut world, 30);
+    for id in [first, second] {
+        assert_finite(&world, id);
+    }
+}
 
+/// A static anchor and a dynamic sphere of radius 1 below it, held by a point constraint 1 m
+/// above the sphere's centre.
+fn ball_on_a_point(world: &mut PhysicsWorld) -> (BodyId, ConstraintId<PointConstraint>) {
+    let anchor = world
+        .create_body(
+            &Shape::new_sphere(0.5).unwrap(),
+            &BodySettings::new_static().position(RVec3::new(0.0, 3.0, 0.0)),
+        )
+        .unwrap();
+    let ball = world
+        .create_body(
+            &Shape::new_sphere(1.0).unwrap(),
+            &BodySettings::new_dynamic(),
+        )
+        .unwrap();
+    let point = PointConstraintSettings::new(RVec3::new(0.0, 1.0, 0.0));
+    let joint = world.create_constraint(anchor, ball, &point).unwrap();
+    (ball, joint)
+}
+
+#[test]
+fn set_shape_refuses_a_shape_that_breaks_a_constraints_lever_arm_check() {
+    // A sphere's lever-arm ratio at 1 m from its centre is 5 / r²: 5 for the radius of 1 m,
+    // 12500 above limits::MAX_LEVER_ARM_RATIO for 2 cm, 20 for half a metre.
+    let mut world = world(Vec3::ZERO, 1);
+    let (ball, _) = ball_on_a_point(&mut world);
+    let pebble = Shape::new_sphere(0.02).unwrap();
+    let mut body = world.body_mut(ball).unwrap();
+    assert!(invalid(body.check_shape(&pebble, None)));
+    let inertia = body.inverse_inertia();
+    assert!(invalid(body.set_shape(&pebble, None, Activation::Activate)));
+    assert_eq!(body.inverse_inertia(), inertia);
+    let half = Shape::new_sphere(0.5).unwrap();
+    assert_eq!(body.check_shape(&half, None), Ok(()));
+    body.set_shape(&half, None, Activation::Activate).unwrap();
+}
+
+#[test]
+fn a_constrained_dynamic_body_keeps_hanging_from_its_point_after_a_shape_change() {
+    let mut world = world(GRAVITY, 1);
+    let (ball, _) = ball_on_a_point(&mut world);
+    // A shape whose centre of mass lies 0.3 m off the origin to the side: the body swings
+    // about the point, which stays where it was, 1 m above the origin in the body's frame and
+    // √1.09 m from the new centre of mass.
+    let ball_shape = Shape::new_sphere(0.6).unwrap();
+    let shifted = Shape::new_compound(&[CompoundChild {
+        shape: &ball_shape,
+        position: Vec3::new(0.3, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        user_data: 0,
+    }])
+    .unwrap();
+    world
+        .body_mut(ball)
+        .unwrap()
+        .set_shape(&shifted, None, Activation::Activate)
+        .unwrap();
+    let pivot = RVec3::new(0.0, 1.0, 0.0);
+    let mut lowest = f64::INFINITY;
+    for _ in 0..120 {
+        step(&mut world, 5);
+        let centre = world.body(ball).unwrap().center_of_mass_position();
+        assert!(
+            (distance(centre, pivot) - 1.09f64.sqrt()).abs() < 1e-2,
+            "{centre:?}"
+        );
+        lowest = lowest.min(Real::into(centre.y));
+    }
+    // It swings through the bottom, where the centre hangs straight below the point.
+    assert!((lowest - (1.0 - 1.09f64.sqrt())).abs() < 1e-2, "{lowest}");
+}
+
+#[test]
+fn set_shape_refuses_owned_bodies() {
+    let other = lopsided();
     let (mut world, layers) = ragdoll_world(1);
     let ragdoll = world
         .create_ragdoll(

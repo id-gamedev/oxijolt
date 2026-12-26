@@ -440,15 +440,18 @@ all three (`shape_change_regions.rs`). The regions are the caller's responsibili
 a changed part leaves bodies asleep floating above removed material or embedded in added material.
 `BodyMut::set_motion_type` switches a body between static, kinematic and dynamic. A body created static changes only when created with
 `BodySettings::allow_dynamic_or_kinematic(true)`. Both refuse bodies that a character, vehicle,
-ragdoll or constraint holds, except that `set_shape` accepts a static body that constraints use.
+ragdoll or constraint holds, except that `set_shape` accepts a body that constraints use and checks
+a dynamic one's new mass properties against them ([constraints.md](constraints.md#bodies)).
 `BodyMut::check_shape(shape, mass)` runs the checks of `set_shape` and returns its error without
 changing, waking or invalidating anything; when it returns `Ok`, `set_shape` with the same
 arguments succeeds as long as nothing the verdict depends on changes in between: the body's motion
 type, sensor flag and pending forces (added by `add_force` and `add_torque`, cleared by
 `reset_forces`, a change to kinematic or static and a step in which the body is awake, brought back
-by a restore), a character, vehicle, ragdoll or constraint that comes to use the body or is removed,
-and the body's removal. Creating, changing or removing other bodies does not change it
-(`shape_check.rs`), and a step changes it only by clearing the body's forces. A game that splits
+by a restore), a character, vehicle or ragdoll that comes to hold the body or is removed, for a
+dynamic body the constraints that use it (their points, springs and motors, and the mass and
+inertia of their other bodies), and the body's removal. Creating, changing or removing bodies that
+share no constraint with it does not change it (`shape_check.rs`), and a step changes it only by
+clearing the body's forces. A game that splits
 a child off a dynamic compound asks it first whether the remainder can stay the body's shape (a
 thin rod left over is refused for its inertia). The regions of `set_shape_waking_in` are not checked.
 
@@ -591,10 +594,10 @@ the old and new bounds. On a large compound that box can hold many sleeping bodi
 `BodyMut::set_shape_waking_in` installs it waking only the bodies near the children that changed,
 as above. Each `set_shape` changes one body; when a publication goes to several bodies and a later
 one refuses it, the earlier ones keep it. Bodies, worlds and scaled shapes that hold an earlier publication keep it unchanged.
-A body that a character, vehicle or ragdoll holds refuses the change, and so does a kinematic or
-dynamic body that a constraint uses: remove the constraint, install the publication and create the
-constraint again. A static body that constraints use takes the publication and its constraints
-keep their world attachment points, as above.
+A body that a character, vehicle or ragdoll holds refuses the change. A body that constraints use
+takes the publication and its constraints keep their attachment points on it, as above; a dynamic
+body's new mass properties must pass its constraints' lever-arm and spring checks
+([constraints.md](constraints.md#bodies)).
 
 Children are numbered in order. Removing one moves the later ones down by one, and a child count
 that crosses a power of two changes the width of every child index, so a sub-shape id from before a

@@ -28,6 +28,13 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
   after a rebuild (Jolt `Wheel::SetAngularVelocity`, `SetRotationAngle`,
   `VehicleEngine::SetCurrentRPM`, `VehicleTransmission::Set`), and `VehicleRef::clutch_friction`
   reads the clutch.
+- `BodyMut::set_shape`, `set_shape_waking_in` and `check_shape` accept kinematic and dynamic
+  bodies that constraints use, instead of refusing them with `BodyError::UsedByConstraint`. The
+  constraints keep their attachment points on the body (Jolt `Constraint::NotifyShapeChanged`).
+  For a dynamic body the lever-arm check of every such constraint and the effective mass bound of
+  its current frequency-mode springs and motors are checked again with the new mass properties,
+  refusing the shape with `BodyError::InvalidValue` when one fails; afterwards the constraints
+  bound spring changes by the new mass and inertia. A vehicle's chassis still refuses.
 
 ### Changed
 

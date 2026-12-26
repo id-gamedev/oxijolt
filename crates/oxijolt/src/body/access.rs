@@ -269,7 +269,8 @@ impl PhysicsWorld {
         }
         // A constraint keeps pointers to its bodies and dereferences them on every step, and
         // its lever-arm, spring and dynamic-body checks used the bodies' motion types, masses
-        // and inertias at creation.
+        // and inertias at creation. Shape changes check those again
+        // (`BodyMut::check_shape_owner`).
         if self.is_constraint_body(id) {
             return Err(BodyError::UsedByConstraint(id));
         }

@@ -1439,6 +1439,71 @@ fn world_constraint_springs_are_bounded_by_the_bodies_effective_mass() {
 }
 
 #[test]
+fn a_shape_change_keeps_every_spring_within_the_new_effective_mass_bound() {
+    let spring = |frequency| SpringSettings::FrequencyAndDamping {
+        frequency,
+        damping: 0.0,
+    };
+    let motor = |frequency| MotorSettings::default().spring(spring(frequency));
+    let invalid = |result: Result<(), BodyError>| matches!(result, Err(BodyError::InvalidValue(_)));
+
+    // A hinge motor at the edge of a 1 kg sphere's rotation bound: a heavier sphere would give
+    // it too stiff a spring, a lighter one leaves room for a stiffer motor.
+    let (_, rotation) = sphere_bounds(1.0);
+    let edge = edge_frequency(rotation);
+    let (mut world, body, hinge) = hinged_sphere(1.0, z_hinge().motor(motor(edge)));
+    let hinge = hinge.unwrap();
+    let heavier = world
+        .body_mut(body)
+        .unwrap()
+        .check_shape(&sphere(), Some(2.0));
+    assert!(invalid(heavier), "{heavier:?}");
+    let refused =
+        world
+            .body_mut(body)
+            .unwrap()
+            .set_shape(&sphere(), Some(2.0), Activation::Activate);
+    assert!(invalid(refused), "{refused:?}");
+    assert_eq!(world.body(body).unwrap().mass(), Some(1.0));
+    world
+        .body_mut(body)
+        .unwrap()
+        .set_shape(&sphere(), Some(0.5), Activation::Activate)
+        .unwrap();
+    let lighter = edge_frequency(sphere_bounds(0.5).1);
+    assert!(lighter > edge);
+    let mut joint = world.constraint_mut(hinge).unwrap();
+    assert!(joint.set_motor_settings(motor(lighter)).is_ok());
+    assert!(constraint_invalid(
+        joint.set_motor_settings(motor(lighter.next_up()))
+    ));
+
+    // A distance spring at the edge of the sphere's mass bound.
+    let (mut world, body, _) = hinged_sphere(1.0, z_hinge());
+    let anchor = world
+        .create_body(
+            &sphere(),
+            &BodySettings::new_static().position(RVec3::new(3.0, 0.0, 0.0)),
+        )
+        .unwrap();
+    let (translation, _) = sphere_bounds(1.0);
+    let rod = DistanceConstraintSettings::new(RVec3::new(3.0, 0.0, 0.0), RVec3::ZERO)
+        .limits_spring(spring(edge_frequency(translation)));
+    world.create_constraint(anchor, body, &rod).unwrap();
+    let refused =
+        world
+            .body_mut(body)
+            .unwrap()
+            .set_shape(&sphere(), Some(1.5), Activation::Activate);
+    assert!(invalid(refused), "{refused:?}");
+    assert!(world
+        .body_mut(body)
+        .unwrap()
+        .set_shape(&sphere(), Some(1.0), Activation::Activate)
+        .is_ok());
+}
+
+#[test]
 fn constraint_targets_are_bounded() {
     let (mut world, body, hinge) = hinged_sphere(1.0, z_hinge());
     let mut hinge = world.constraint_mut(hinge.unwrap()).unwrap();

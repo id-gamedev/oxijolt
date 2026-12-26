@@ -365,3 +365,62 @@ fn without_the_notification_the_static_anchor_moves_with_the_centre_of_mass() {
         }
     }
 }
+
+/// A dynamic compound of two cubes, at x = 0 and x = `second` in its frame: its centre of mass
+/// at x = `second / 2`.
+fn dynamic_pair(second: f32) -> Shape {
+    boxes_at(&[0.0, second])
+}
+
+/// The largest move of the dynamic body's world attachment point over every kind and side
+/// after each shape of `shapes` in turn, one maximum per change; asserts that the static
+/// body's point does not move at all.
+fn dynamic_anchor_moves(shapes: &[Shape]) -> Vec<f64> {
+    let mut worst = vec![0.0f64; shapes.len()];
+    for kind in KINDS {
+        for side in [Side::One, Side::Two] {
+            let (mut world, support, id) = scene(kind, side);
+            let bodies = world.constraints[&id.raw].bodies;
+            let dynamic = if bodies[0] == support {
+                bodies[1]
+            } else {
+                bodies[0]
+            };
+            let [support_before, dynamic_before] = anchors(&world, id, side);
+            for (change, shape) in shapes.iter().enumerate() {
+                world
+                    .body_mut(dynamic)
+                    .unwrap()
+                    .set_shape(shape, None, Activation::DontActivate)
+                    .unwrap_or_else(|error| panic!("{kind:?} {side:?} change {change}: {error}"));
+                let [support_after, dynamic_after] = anchors(&world, id, side);
+                assert_eq!(
+                    support_after.map(f64::to_bits),
+                    support_before.map(f64::to_bits),
+                    "{kind:?} with the static body on side {side:?}, change {change}"
+                );
+                let moved = distance(dynamic_after, dynamic_before);
+                worst[change] = worst[change].max(moved);
+            }
+        }
+    }
+    worst
+}
+
+#[test]
+fn a_dynamic_shape_change_keeps_the_world_anchors_of_every_kind_on_either_side() {
+    // Centres of mass 0.3 m, then 0.1 m along the cube's X axis, then back on its origin.
+    let shapes = [
+        dynamic_pair(0.6),
+        dynamic_pair(0.2),
+        Shape::new_box(Vec3::new(HALF, HALF, HALF)).unwrap(),
+    ];
+    let moves = dynamic_anchor_moves(&shapes);
+    println!("largest dynamic anchor moves: {moves:?} m");
+    for (change, moved) in moves.iter().enumerate() {
+        assert!(
+            *moved <= ROUNDING_PER_CHANGE * (change + 1) as f64,
+            "{moves:?}"
+        );
+    }
+}
