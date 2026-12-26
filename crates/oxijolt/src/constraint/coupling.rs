@@ -189,7 +189,7 @@ impl sealed::Settings for GearConstraintSettings {
         Ok(())
     }
 
-    fn springs(&self) -> Vec<SpringSettings> {
+    fn springs(&self) -> Vec<(sealed::Part, SpringSettings)> {
         Vec::new()
     }
 
@@ -389,7 +389,7 @@ impl sealed::Settings for RackAndPinionConstraintSettings {
         Ok(())
     }
 
-    fn springs(&self) -> Vec<SpringSettings> {
+    fn springs(&self) -> Vec<(sealed::Part, SpringSettings)> {
         Vec::new()
     }
 

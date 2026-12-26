@@ -4,11 +4,11 @@ use std::ptr::NonNull;
 
 use oxijolt_sys::*;
 
-use super::world::sealed;
+use super::world::sealed::{self, Part};
 use super::SpringSettings;
 use crate::body::with_read_locked_body;
 use crate::limits;
-use crate::{BodyId, ConstraintError, PhysicsWorld, Quat, RVec3, Real, Vec3};
+use crate::{AllowedDofs, BodyId, ConstraintError, PhysicsWorld, Quat, RVec3, Real, Vec3};
 
 /// `Err(InvalidValue)` unless `spring` is valid and fits `bound`.
 pub(crate) fn check_spring(spring: SpringSettings, bound: f64) -> Result<(), ConstraintError> {
@@ -17,6 +17,25 @@ pub(crate) fn check_spring(spring: SpringSettings, bound: f64) -> Result<(), Con
         Ok(())
     } else {
         Err(ConstraintError::InvalidValue(SPRING_BOUND_RULE))
+    }
+}
+
+/// Upper bounds of the effective mass (kg) of a constraint's translation parts and of the
+/// effective inertia (kg·m²) of its rotation parts, which frequency-mode springs are checked
+/// against; infinite where nothing bounds it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EffectiveMassBound {
+    translation: f64,
+    rotation: f64,
+}
+
+impl EffectiveMassBound {
+    /// The bound of a `part`.
+    pub(crate) fn of(self, part: Part) -> f64 {
+        match part {
+            Part::Translation => self.translation,
+            Part::Rotation => self.rotation,
+        }
     }
 }
 
@@ -44,6 +63,11 @@ struct LeverMotion {
     inverse_mass: f32,
     inverse_inertia: Vec3,
     principal_to_world: Quat,
+    /// Whether the body was created with a locked rotation axis
+    /// ([`AllowedDofs`](crate::AllowedDofs)): Jolt then masks the rows and columns of those
+    /// world axes out of its world-space inverse inertia, which changes with the body's
+    /// rotation.
+    rotation_locked: bool,
 }
 
 impl LeverState {
@@ -86,10 +110,12 @@ impl LeverState {
             let mut inertia_rotation = Quat::IDENTITY.to_jph();
             JPH_MotionProperties_GetInverseInertiaDiagonal(properties, &mut inverse_inertia);
             JPH_MotionProperties_GetInertiaRotation(properties, &mut inertia_rotation);
+            let dofs = AllowedDofs::from_jph(JPH_MotionProperties_GetAllowedDOFs(properties));
             LeverMotion {
                 inverse_mass: JPH_MotionProperties_GetInverseMassUnchecked(properties),
                 inverse_inertia: Vec3::from_jph(inverse_inertia),
                 principal_to_world: rotation.product(Quat::from_jph(inertia_rotation)),
+                rotation_locked: !dofs.contains(AllowedDofs::ROTATIONS),
             }
         });
         Self {
@@ -143,15 +169,25 @@ fn automatic_point([first, second]: &[LeverState; 2]) -> RVec3 {
 }
 
 impl LeverMotion {
-    /// The lever-arm ratio at `lever`, a world vector from the centre of mass.
+    /// The lever-arm ratio at `lever`, a world vector from the centre of mass, or for a body
+    /// with a locked rotation an upper bound of it over every rotation of the body.
     fn ratio_at(self, lever: Vec3) -> f64 {
+        if self.rotation_locked {
+            return self.ratio_within(limits::f64_length(lever));
+        }
         let principal = self.principal_to_world.conjugated().rotate(lever);
         limits::lever_arm_ratio(self.inverse_mass, self.inverse_inertia, principal)
     }
 
-    /// The largest lever-arm ratio at any point within `distance` of the centre of mass.
+    /// The largest lever-arm ratio at any point within `distance` of the centre of mass. For a
+    /// body with a locked rotation, the bound holds for every rotation of the body:
+    /// Jolt's masked world-space inverse inertia `P W P` has a trace of at most that of `W`.
     fn ratio_within(self, distance: f64) -> f64 {
-        limits::lever_arm_ratio_within(self.inverse_mass, self.inverse_inertia, distance)
+        if self.rotation_locked {
+            limits::masked_lever_arm_ratio_within(self.inverse_mass, self.inverse_inertia, distance)
+        } else {
+            limits::lever_arm_ratio_within(self.inverse_mass, self.inverse_inertia, distance)
+        }
     }
 }
 
@@ -211,14 +247,19 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// An upper bound of the effective mass or inertia a constraint between `bodies` sees: over
-    /// the dynamic bodies, the largest of each one's mass and largest principal moment of
-    /// inertia; 0 without a dynamic body.
+    /// Upper bounds of the effective mass and inertia the parts of a constraint between
+    /// `bodies` see: over the dynamic bodies, the smallest mass and the smallest largest
+    /// principal moment of inertia; 0 for both without a dynamic body.
     ///
-    /// The inverse effective mass of a translation part is at least the inverse mass of a
-    /// dynamic body it connects, and that of a rotation part at least that body's smallest
-    /// principal inverse inertia.
-    pub(super) fn effective_mass_bound(&self, bodies: [BodyId; 2]) -> f64 {
+    /// Jolt sums the bodies' terms into the inverse effective mass of a part, each term at
+    /// least 0, so the part's effective mass is at most the inverse of each dynamic body's
+    /// term. A translation part's term is at least the body's inverse mass, which a locked
+    /// axis does not change (Jolt masks the velocity instead, `MotionProperties::LockTranslation`).
+    /// A rotation part's term is at least the body's smallest principal inverse inertia when
+    /// the body may rotate about every axis. With a locked rotation Jolt masks the inverse
+    /// inertia, and the term about an axis close to a locked one has no lower bound above
+    /// Jolt's cut-off of `FLT_MIN`, so such a body bounds nothing there.
+    pub(super) fn effective_mass_bound(&self, bodies: [BodyId; 2]) -> EffectiveMassBound {
         let bound_of = |id| {
             with_read_locked_body(self.body_lock_interface, id, |body| {
                 // SAFETY: `body` is locked for reading for the duration of the closure. A
@@ -226,28 +267,42 @@ impl PhysicsWorld {
                 // member; the getters only read, and `inverse_inertia` is a live local.
                 unsafe {
                     if !JPH_Body_IsDynamic(body.as_ptr()) {
-                        return 0.0;
+                        return None;
                     }
                     let motion = JPH_Body_GetMotionProperties(body.as_ptr());
                     let mut inverse_inertia = crate::Vec3::ZERO.to_jph();
                     JPH_MotionProperties_GetInverseInertiaDiagonal(motion, &mut inverse_inertia);
                     let inverse_mass = JPH_MotionProperties_GetInverseMassUnchecked(motion);
+                    let dofs = AllowedDofs::from_jph(JPH_MotionProperties_GetAllowedDOFs(motion));
                     let smallest = inverse_inertia
                         .x
                         .min(inverse_inertia.y)
                         .min(inverse_inertia.z);
-                    // A zero inverse inertia (a locked rotation) would make the inertia
-                    // unbounded; shapes give every body a finite one, so this is defensive.
-                    let inertia = if smallest > 0.0 {
+                    // Shapes and provided inertias give every body a positive inverse inertia,
+                    // so the second test is defensive.
+                    let rotation = if dofs.contains(AllowedDofs::ROTATIONS) && smallest > 0.0 {
                         1.0 / f64::from(smallest)
                     } else {
                         f64::INFINITY
                     };
-                    (1.0 / f64::from(inverse_mass)).max(inertia)
+                    Some(EffectiveMassBound {
+                        translation: 1.0 / f64::from(inverse_mass),
+                        rotation,
+                    })
                 }
             })
             .unwrap_or_else(|| unreachable!("checked by the caller"))
         };
-        bodies.into_iter().map(bound_of).fold(0.0, f64::max)
+        bodies
+            .into_iter()
+            .filter_map(bound_of)
+            .reduce(|a, b| EffectiveMassBound {
+                translation: a.translation.min(b.translation),
+                rotation: a.rotation.min(b.rotation),
+            })
+            .unwrap_or(EffectiveMassBound {
+                translation: 0.0,
+                rotation: 0.0,
+            })
     }
 }

@@ -421,8 +421,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `BodySettings::allowed_dofs` limits a body to some of its six degrees of freedom, along and about
 the world axes: `AllowedDofs::PLANE_2D` keeps a body in the XY plane, turning about Z. A value must
-keep a translation axis. Constraints, vehicles, ragdolls and a rotating rebase refuse such bodies,
-because their checks assume an unmasked body.
+keep a translation axis. Vehicles, ragdolls and a rotating rebase refuse such bodies, because their
+checks assume an unmasked body. Constraints accept them: their lever-arm check bounds a body with a
+locked rotation in every orientation, and a frequency-mode spring on a rotation part is refused
+when every dynamic body of the constraint has a locked rotation, since nothing bounds that part's
+effective inertia; give such a joint stiffness-mode springs ([constraints.md](constraints.md#limits-on-what-is-accepted)).
 
 ## Shape and motion type changes
 

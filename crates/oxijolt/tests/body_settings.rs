@@ -133,26 +133,32 @@ fn a_static_body_that_cannot_move_refuses_restricted_dofs() {
 }
 
 #[test]
-fn bodies_with_restricted_dofs_are_refused_by_every_constraint_kind_vehicles_and_ragdolls() {
+fn bodies_with_restricted_dofs_take_every_constraint_kind_but_no_vehicle_or_ragdoll() {
     let mut world = world(Vec3::ZERO, 1);
     let locked = add_locked_cube(&mut world, RVec3::ZERO, AllowedDofs::PLANE_2D);
     let free = add_cube(&mut world, RVec3::new(1.5, 0.0, 0.0));
     for (body1, body2) in [(locked, free), (free, locked)] {
         let results = create_every_kind(&mut world, body1, body2);
         assert_eq!(results.len(), 12);
-        for result in results {
-            assert_eq!(
-                result,
-                Err(ConstraintError::Body(BodyError::RestrictedDofs(locked)))
-            );
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
+    }
+    assert_eq!(world.constraint_count(), 24);
+    world
+        .body_mut(free)
+        .unwrap()
+        .set_linear_velocity(Vec3::new(0.3, 0.4, 0.5))
+        .unwrap();
+    for _ in 0..30 {
+        step(&mut world, 1);
+        let body = world.body(locked).unwrap();
+        let (p, q) = (body.position(), body.rotation());
+        assert_eq!(p.z, 0.0);
+        assert_eq!((q.x, q.y), (0.0, 0.0));
+        for id in [locked, free] {
+            let p = world.body(id).unwrap().position();
+            assert!(p.x.is_finite() && p.y.is_finite() && p.z.is_finite());
         }
     }
-    assert_eq!(world.constraint_count(), 0);
-    // The same two bodies with all six degrees of freedom take every kind.
-    let other = add_cube(&mut world, RVec3::new(0.0, 0.0, 3.0));
-    let accepted = create_every_kind(&mut world, other, free);
-    assert!(accepted.iter().all(Result::is_ok), "{accepted:?}");
-    step(&mut world, 2);
 
     let (mut world, layers) = car_world(GRAVITY, 1);
     let chassis = world
@@ -182,6 +188,169 @@ fn bodies_with_restricted_dofs_are_refused_by_every_constraint_kind_vehicles_and
     assert!(matches!(
         RagdollSettings::new(&skeleton(), &parts),
         Err(RagdollError::InvalidValue(_))
+    ));
+}
+
+/// A plane-2D cube hanging from a static anchor on a hinge about z: a hinge that needs only the
+/// rotation the body has.
+fn plane_2d_pendulum(
+    motor: MotorSettings,
+) -> (
+    PhysicsWorld,
+    BodyId,
+    Result<ConstraintId<HingeConstraint>, ConstraintError>,
+) {
+    let mut world = world(GRAVITY, 1);
+    let anchor = world
+        .create_body(
+            &cube_shape(),
+            &BodySettings::new_static().position(RVec3::new(0.0, 3.0, 0.0)),
+        )
+        .unwrap();
+    let bob = add_locked_cube(&mut world, RVec3::new(1.5, 3.0, 0.0), AllowedDofs::PLANE_2D);
+    let hinge = world.create_constraint(
+        anchor,
+        bob,
+        &HingeConstraintSettings::new(RVec3::new(0.75, 3.0, 0.0), Z, Vec3::new(1.0, 0.0, 0.0))
+            .motor(motor),
+    );
+    (world, bob, hinge)
+}
+
+/// A motor whose position spring is given as a stiffness, which needs no effective mass.
+fn stiff_motor() -> MotorSettings {
+    MotorSettings::default().spring(SpringSettings::StiffnessAndDamping {
+        stiffness: 50.0,
+        damping: 5.0,
+    })
+}
+
+#[test]
+fn a_plane_2d_body_swings_on_a_hinge_in_its_plane() {
+    let (mut world, bob, hinge) = plane_2d_pendulum(stiff_motor());
+    let hinge = hinge.unwrap();
+    for _ in 0..60 {
+        step(&mut world, 1);
+        let body = world.body(bob).unwrap();
+        let (p, q) = (body.position(), body.rotation());
+        assert_eq!(p.z, 0.0);
+        assert_eq!((q.x, q.y), (0.0, 0.0));
+    }
+    let p = world.body(bob).unwrap().position();
+    // The bob fell on its 0.75 m arm and stayed on it.
+    assert!(p.y < 2.9, "{p:?}");
+    let arm = ((p.x - 0.75).powi(2) + (p.y - 3.0).powi(2)).sqrt();
+    assert!((arm - 0.75).abs() < 0.02, "{arm}");
+    assert!(world.constraint(hinge).unwrap().current_angle() < -0.1);
+
+    let mut motor = world.constraint_mut(hinge).unwrap();
+    motor.set_motor_state(MotorState::Velocity);
+    motor.set_target_angular_velocity(1.0).unwrap();
+    step(&mut world, 60);
+    let w = world.body(bob).unwrap().angular_velocity();
+    assert!((w.z - 1.0).abs() < 0.05, "{w:?}");
+}
+
+#[test]
+fn rotation_springs_by_frequency_are_refused_when_every_dynamic_body_has_a_locked_rotation() {
+    // Jolt's inverse effective mass about a rotation axis that every dynamic body has locked
+    // has no lower bound, so a frequency-mode spring on a rotation part has no bound either.
+    let (_, _, default_motor) = plane_2d_pendulum(MotorSettings::default());
+    assert!(
+        matches!(default_motor, Err(ConstraintError::InvalidValue(_))),
+        "{default_motor:?}"
+    );
+    let rigid = MotorSettings::default().spring(SpringSettings::FrequencyAndDamping {
+        frequency: 0.0,
+        damping: 0.0,
+    });
+    let (mut world, bob, hinge) = plane_2d_pendulum(rigid);
+    let hinge = hinge.unwrap();
+    let soft = SpringSettings::FrequencyAndDamping {
+        frequency: 2.0,
+        damping: 1.0,
+    };
+    let mut constraint = world.constraint_mut(hinge).unwrap();
+    assert!(matches!(
+        constraint.set_motor_settings(MotorSettings::default().spring(soft)),
+        Err(ConstraintError::InvalidValue(_))
+    ));
+    assert!(matches!(
+        constraint.set_limits_spring(soft),
+        Err(ConstraintError::InvalidValue(_))
+    ));
+    constraint.set_motor_settings(stiff_motor()).unwrap();
+    constraint
+        .set_limits_spring(SpringSettings::StiffnessAndDamping {
+            stiffness: 100.0,
+            damping: 1.0,
+        })
+        .unwrap();
+
+    // Translation parts keep the bound of the body's mass, which a locked axis does not change.
+    let anchor = world
+        .create_body(
+            &cube_shape(),
+            &BodySettings::new_static().position(RVec3::new(-3.0, 3.0, 0.0)),
+        )
+        .unwrap();
+    let rope = world.create_constraint(
+        anchor,
+        bob,
+        &DistanceConstraintSettings::new(RVec3::new(-3.0, 3.0, 0.0), RVec3::new(1.5, 3.0, 0.0))
+            .limits_spring(soft),
+    );
+    assert!(rope.is_ok(), "{rope:?}");
+
+    // A dynamic body with every rotation bounds the rotation parts again.
+    let free = add_cube(&mut world, RVec3::new(1.5, 5.0, 0.0));
+    let joined = world.create_constraint(
+        bob,
+        free,
+        &HingeConstraintSettings::new(RVec3::new(1.5, 4.0, 0.0), Z, Vec3::new(1.0, 0.0, 0.0)),
+    );
+    assert!(joined.is_ok(), "{joined:?}");
+    step(&mut world, 10);
+}
+
+#[test]
+fn the_lever_arm_check_of_a_body_with_a_locked_rotation_bounds_every_orientation() {
+    // A unit cube has k² = 1/6. Free, a point at r has the ratio 2 (r / k)² = 12 r²; with a
+    // locked rotation the check takes the whole trace, 3 (r / k)² = 18 r², which no rotation
+    // of the body exceeds. At r = 8.5 the first is 867, the second 1300.
+    let ratio_point = |dofs: AllowedDofs, r: Real| {
+        let mut world = world(Vec3::ZERO, 1);
+        let anchor = world
+            .create_body(&cube_shape(), &BodySettings::new_static())
+            .unwrap();
+        let cube = add_locked_cube(&mut world, RVec3::new(0.0, r, 0.0), dofs);
+        world
+            .create_constraint(anchor, cube, &PointConstraintSettings::new(RVec3::ZERO))
+            .map(|_| ())
+    };
+    let translations =
+        AllowedDofs::TRANSLATION_X | AllowedDofs::TRANSLATION_Y | AllowedDofs::TRANSLATION_Z;
+    let rotations = AllowedDofs::ROTATION_X | AllowedDofs::ROTATION_Y | AllowedDofs::ROTATION_Z;
+    let tilted = translations | AllowedDofs::ROTATION_X;
+    for dofs in [AllowedDofs::ALL, AllowedDofs::PLANE_2D, tilted] {
+        assert_eq!(ratio_point(dofs, 7.0), Ok(()), "{dofs:?}");
+    }
+    // A locked translation leaves Jolt's inverse inertia, and so the ratio, as it is.
+    for dofs in [AllowedDofs::ALL, AllowedDofs::TRANSLATION_X | rotations] {
+        assert_eq!(ratio_point(dofs, 8.5), Ok(()), "{dofs:?}");
+    }
+    for dofs in [AllowedDofs::PLANE_2D, tilted] {
+        assert!(
+            matches!(
+                ratio_point(dofs, 8.5),
+                Err(ConstraintError::InvalidValue(_))
+            ),
+            "{dofs:?}"
+        );
+    }
+    assert!(matches!(
+        ratio_point(AllowedDofs::ALL, 9.5),
+        Err(ConstraintError::InvalidValue(_))
     ));
 }
 

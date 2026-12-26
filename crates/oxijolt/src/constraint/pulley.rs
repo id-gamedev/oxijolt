@@ -160,7 +160,7 @@ impl sealed::Settings for PulleyConstraintSettings {
         Ok(())
     }
 
-    fn springs(&self) -> Vec<SpringSettings> {
+    fn springs(&self) -> Vec<(sealed::Part, SpringSettings)> {
         Vec::new()
     }
 

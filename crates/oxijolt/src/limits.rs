@@ -987,6 +987,25 @@ pub(crate) fn lever_arm_ratio_within(
     (d[1] + d[2]) * distance * distance / f64::from(inverse_mass)
 }
 
+/// An upper bound of the lever-arm ratio of the same body with a locked rotation axis at any
+/// point within `distance` of its centre of mass, for any rotation of the body: the sum of the
+/// three principal inverse inertias times `distance²`, over the inverse mass.
+///
+/// Jolt masks the locked world axes out of the rows and columns of the world-space inverse
+/// inertia `W` (`MotionProperties::GetInverseInertiaForRotation`), and
+/// `trace([r]× P W P [r]×ᵀ) <= |r|² trace(P W P) <= |r|² trace(W)`, which no rotation changes.
+pub(crate) fn masked_lever_arm_ratio_within(
+    inverse_mass: f32,
+    inverse_inertia: Vec3,
+    distance: f64,
+) -> f64 {
+    let trace: f64 = [inverse_inertia.x, inverse_inertia.y, inverse_inertia.z]
+        .into_iter()
+        .map(f64::from)
+        .sum();
+    trace * distance * distance / f64::from(inverse_mass)
+}
+
 /// Whether `ratio` is at most [`MAX_LEVER_ARM_RATIO`]; false for NaN.
 pub(crate) fn is_lever_arm_ratio(ratio: f64) -> bool {
     ratio <= f64::from(MAX_LEVER_ARM_RATIO)

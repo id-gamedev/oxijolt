@@ -176,8 +176,11 @@ impl sealed::Settings for SliderConstraintSettings {
         self.motor.validate()
     }
 
-    fn springs(&self) -> Vec<SpringSettings> {
-        vec![self.limits_spring, self.motor.spring]
+    fn springs(&self) -> Vec<(sealed::Part, SpringSettings)> {
+        vec![
+            (sealed::Part::Translation, self.limits_spring),
+            (sealed::Part::Translation, self.motor.spring),
+        ]
     }
 
     fn anchors(&self) -> Option<[sealed::Anchor; 2]> {
@@ -341,7 +344,7 @@ impl ConstraintMut<'_, SliderConstraint> {
     /// Not part of [`WorldState`](crate::WorldState):
     /// [`PhysicsWorld::restore_state`](crate::PhysicsWorld::restore_state) does not undo it.
     pub fn set_motor_settings(&mut self, motor: MotorSettings) -> Result<(), ConstraintError> {
-        check_motor(motor, self.effective_mass_bound())?;
+        check_motor(motor, self.effective_mass_bound(sealed::Part::Translation))?;
         let mut motor = motor.to_jph();
         // SAFETY: as in `set_motor_state`; `motor` is a live local that joltc copies.
         unsafe { JPH_SliderConstraint_SetMotorSettings(self.ptr(), &mut motor) };
@@ -381,7 +384,7 @@ impl ConstraintMut<'_, SliderConstraint> {
     /// Not part of [`WorldState`](crate::WorldState):
     /// [`PhysicsWorld::restore_state`](crate::PhysicsWorld::restore_state) does not undo it.
     pub fn set_limits_spring(&mut self, spring: SpringSettings) -> Result<(), ConstraintError> {
-        check_spring(spring, self.effective_mass_bound())?;
+        check_spring(spring, self.effective_mass_bound(sealed::Part::Translation))?;
         // SAFETY: as in `set_motor_state`; the getters read members.
         let (has_limits, min, max) = unsafe {
             (

@@ -112,8 +112,18 @@ The settings are checked before anything reaches Jolt, and a failing call change
   measured against the body's size. A door on a hinge at its edge, a weld at the surface of a part
   and a pendulum bob of radius `a` up to about `14 · a` from its pivot pass; a longer pendulum is a
   distance constraint whose points lie on the bodies ([limits.md](limits.md#lever-arm-ratio)).
+  A body with a locked rotation axis (`AllowedDofs`) is checked by a bound that holds in every
+  orientation, at most 1.5 times the largest ratio the body without locked axes has at that
+  distance from its centre of mass.
 - **Springs.** A spring given as frequency and damping becomes a stiffness and damping that grow
-  with the bodies' effective mass; both are bounded ([limits.md](limits.md#springs)).
+  with the bodies' effective mass; both are bounded ([limits.md](limits.md#springs)): springs and
+  motors of translation parts by the smallest mass of a dynamic body, those of rotation parts by
+  the smallest largest principal moment of a dynamic body free to rotate about every axis. When
+  every dynamic body has a locked rotation axis, as in a 2D game with `AllowedDofs::PLANE_2D`,
+  nothing bounds a rotation part, and a frequency-mode spring with a non-zero frequency there is
+  refused, the default 2 Hz motor spring of a hinge, swing-twist or six-DOF constraint included.
+  Give such a joint stiffness-mode springs (`SpringSettings::StiffnessAndDamping`), or frequency 0
+  for a rigid position motor.
 - **Gear ratios** lie within `1..=limits::MAX_GEAR_RATIO` (10), body 2 being the gear that turns
   slower; swap the bodies for a gear that speeds up, and chain gears for a larger reduction.
   Jolt 5.7 applies the ratio to the torque on body 2 ([limits.md](limits.md#coupling-ratios)).

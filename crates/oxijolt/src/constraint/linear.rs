@@ -123,7 +123,7 @@ impl sealed::Settings for FixedConstraintSettings {
         Ok(())
     }
 
-    fn springs(&self) -> Vec<SpringSettings> {
+    fn springs(&self) -> Vec<(sealed::Part, SpringSettings)> {
         Vec::new()
     }
 
@@ -222,7 +222,7 @@ impl sealed::Settings for PointConstraintSettings {
         validate_point(self.point2)
     }
 
-    fn springs(&self) -> Vec<SpringSettings> {
+    fn springs(&self) -> Vec<(sealed::Part, SpringSettings)> {
         Vec::new()
     }
 
@@ -359,8 +359,8 @@ impl sealed::Settings for DistanceConstraintSettings {
         self.limits_spring.validate()
     }
 
-    fn springs(&self) -> Vec<SpringSettings> {
-        vec![self.limits_spring]
+    fn springs(&self) -> Vec<(sealed::Part, SpringSettings)> {
+        vec![(sealed::Part::Translation, self.limits_spring)]
     }
 
     fn anchors(&self) -> Option<[sealed::Anchor; 2]> {
@@ -433,7 +433,7 @@ impl ConstraintMut<'_, DistanceConstraint> {
     /// Not part of [`WorldState`](crate::WorldState):
     /// [`PhysicsWorld::restore_state`](crate::PhysicsWorld::restore_state) does not undo it.
     pub fn set_limits_spring(&mut self, spring: SpringSettings) -> Result<(), ConstraintError> {
-        check_spring(spring, self.effective_mass_bound())?;
+        check_spring(spring, self.effective_mass_bound(sealed::Part::Translation))?;
         let mut spring = spring.to_jph();
         // SAFETY: as in `set_distance`; `spring` is a live local that joltc copies.
         unsafe { JPH_DistanceConstraint_SetLimitsSpringSettings(self.ptr(), &mut spring) };

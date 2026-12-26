@@ -14,8 +14,19 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
   change and read a six-DOF joint's friction per axis after creation.
 - `VehicleMut::clear_gravity` ends a vehicle's gravity override (Jolt
   `VehicleConstraint::ResetGravityOverride`).
+- `PhysicsWorld::create_constraint` accepts bodies with locked axes (`BodySettings::allowed_dofs`)
+  instead of refusing them with `BodyError::RestrictedDofs`. The lever-arm check bounds a body with
+  a locked rotation in every orientation, and a constraint whose dynamic bodies all have a locked
+  rotation refuses non-zero frequency-mode springs on its rotation parts (hinge, swing-twist and
+  six-DOF rotation motors and the hinge limits spring), the default motor spring included; use
+  stiffness-mode springs there.
 
 ### Changed
+
+- Frequency-mode springs of world constraints are bounded per part: those of translation parts by
+  the smallest mass of a dynamic body, those of rotation parts by the smallest largest principal
+  moment, instead of the largest of every dynamic body's mass and moment. Every spring accepted
+  before is still accepted.
 
 - `BodyMut::set_linear_velocity` and `set_angular_velocity` accept velocities up to the new
   ceilings and Jolt clamps them to the body's maxima, instead of refusing anything above Jolt's

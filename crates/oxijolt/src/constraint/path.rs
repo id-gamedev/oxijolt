@@ -392,8 +392,8 @@ impl sealed::Settings for PathConstraintSettings {
         self.position_motor.validate()
     }
 
-    fn springs(&self) -> Vec<SpringSettings> {
-        vec![self.position_motor.spring]
+    fn springs(&self) -> Vec<(sealed::Part, SpringSettings)> {
+        vec![(sealed::Part::Translation, self.position_motor.spring)]
     }
 
     fn anchors(&self) -> Option<[sealed::Anchor; 2]> {
@@ -605,7 +605,7 @@ impl ConstraintMut<'_, PathConstraint> {
         &mut self,
         motor: MotorSettings,
     ) -> Result<(), ConstraintError> {
-        check_motor(motor, self.effective_mass_bound())?;
+        check_motor(motor, self.effective_mass_bound(sealed::Part::Translation))?;
         let motor = motor.to_jph();
         // SAFETY: as in `set_motor_state`; `motor` is a live local that joltc copies.
         unsafe { JPH_PathConstraint_SetPositionMotorSettings(self.ptr(), &motor) };

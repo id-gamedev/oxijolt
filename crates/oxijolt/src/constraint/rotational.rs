@@ -55,8 +55,10 @@ impl sealed::Settings for HingeConstraintSettings {
         HingeConstraintSettings::validate(self)
     }
 
-    fn springs(&self) -> Vec<SpringSettings> {
-        HingeConstraintSettings::springs(self).collect()
+    fn springs(&self) -> Vec<(sealed::Part, SpringSettings)> {
+        HingeConstraintSettings::springs(self)
+            .map(|spring| (sealed::Part::Rotation, spring))
+            .collect()
     }
 
     fn anchors(&self) -> Option<[sealed::Anchor; 2]> {
@@ -194,7 +196,7 @@ impl ConstraintMut<'_, HingeConstraint> {
     /// Not part of [`WorldState`](crate::WorldState):
     /// [`PhysicsWorld::restore_state`](crate::PhysicsWorld::restore_state) does not undo it.
     pub fn set_motor_settings(&mut self, motor: MotorSettings) -> Result<(), ConstraintError> {
-        check_motor(motor, self.effective_mass_bound())?;
+        check_motor(motor, self.effective_mass_bound(sealed::Part::Rotation))?;
         let mut motor = motor.to_jph();
         // SAFETY: as in `set_motor_state`; `motor` is a live local that joltc copies.
         unsafe { JPH_HingeConstraint_SetMotorSettings(self.ptr(), &mut motor) };
@@ -220,7 +222,7 @@ impl ConstraintMut<'_, HingeConstraint> {
     /// Not part of [`WorldState`](crate::WorldState):
     /// [`PhysicsWorld::restore_state`](crate::PhysicsWorld::restore_state) does not undo it.
     pub fn set_limits_spring(&mut self, spring: SpringSettings) -> Result<(), ConstraintError> {
-        check_spring(spring, self.effective_mass_bound())?;
+        check_spring(spring, self.effective_mass_bound(sealed::Part::Rotation))?;
         // SAFETY: as in `set_motor_state`.
         let (min, max) = unsafe {
             (
@@ -363,7 +365,7 @@ impl sealed::Settings for ConeConstraintSettings {
         validate_half_cone_angle(self.half_cone_angle)
     }
 
-    fn springs(&self) -> Vec<SpringSettings> {
+    fn springs(&self) -> Vec<(sealed::Part, SpringSettings)> {
         Vec::new()
     }
 
@@ -438,8 +440,10 @@ impl sealed::Settings for SwingTwistConstraintSettings {
         SwingTwistConstraintSettings::validate(self)
     }
 
-    fn springs(&self) -> Vec<SpringSettings> {
-        SwingTwistConstraintSettings::springs(self).collect()
+    fn springs(&self) -> Vec<(sealed::Part, SpringSettings)> {
+        SwingTwistConstraintSettings::springs(self)
+            .map(|spring| (sealed::Part::Rotation, spring))
+            .collect()
     }
 
     fn anchors(&self) -> Option<[sealed::Anchor; 2]> {
@@ -638,7 +642,7 @@ impl ConstraintMut<'_, SwingTwistConstraint> {
         &mut self,
         motor: MotorSettings,
     ) -> Result<(), ConstraintError> {
-        check_motor(motor, self.effective_mass_bound())?;
+        check_motor(motor, self.effective_mass_bound(sealed::Part::Rotation))?;
         let motor = motor.to_jph();
         // SAFETY: as in `set_swing_motor_state`; `motor` is a live local that joltc copies.
         unsafe { JPH_SwingTwistConstraint_SetSwingMotorSettings(self.ptr(), &motor) };
@@ -654,7 +658,7 @@ impl ConstraintMut<'_, SwingTwistConstraint> {
         &mut self,
         motor: MotorSettings,
     ) -> Result<(), ConstraintError> {
-        check_motor(motor, self.effective_mass_bound())?;
+        check_motor(motor, self.effective_mass_bound(sealed::Part::Rotation))?;
         let motor = motor.to_jph();
         // SAFETY: as in `set_swing_motor_settings`.
         unsafe { JPH_SwingTwistConstraint_SetTwistMotorSettings(self.ptr(), &motor) };
@@ -680,8 +684,15 @@ impl sealed::Settings for SixDofConstraintSettings {
         SixDofConstraintSettings::validate(self)
     }
 
-    fn springs(&self) -> Vec<SpringSettings> {
-        SixDofConstraintSettings::springs(self).collect()
+    fn springs(&self) -> Vec<(sealed::Part, SpringSettings)> {
+        let limits = self.limits_springs[..3]
+            .iter()
+            .map(|&spring| (sealed::Part::Translation, spring));
+        let motors = SixDofConstraintAxis::ALL
+            .into_iter()
+            .zip(self.motors)
+            .map(|(axis, motor)| (axis.part(), motor.spring));
+        limits.chain(motors).collect()
     }
 
     fn anchors(&self) -> Option<[sealed::Anchor; 2]> {
@@ -852,7 +863,7 @@ impl ConstraintMut<'_, SixDofConstraint> {
         axis: SixDofConstraintAxis,
         motor: MotorSettings,
     ) -> Result<(), ConstraintError> {
-        check_motor(motor, self.effective_mass_bound())?;
+        check_motor(motor, self.effective_mass_bound(axis.part()))?;
         let motor = motor.to_jph();
         // SAFETY: as in `set_motor_state`; `motor` is a live local that joltc copies.
         unsafe { JPH_SixDOFConstraint_SetMotorSettings(self.ptr(), axis.to_jph(), &motor) };

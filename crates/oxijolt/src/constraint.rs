@@ -753,6 +753,15 @@ impl SixDofConstraintAxis {
         self.index() < 3
     }
 
+    /// The kind of solver part the axis's motor drives.
+    pub(crate) fn part(self) -> world::sealed::Part {
+        if self.is_translation() {
+            world::sealed::Part::Translation
+        } else {
+            world::sealed::Part::Rotation
+        }
+    }
+
     pub(crate) fn to_jph(self) -> JPH_SixDOFConstraintAxis {
         match self {
             Self::TranslationX => JPH_SixDOFConstraintAxis_TranslationX,
