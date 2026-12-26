@@ -21,6 +21,9 @@ pub(crate) struct ReshapedMotion {
     smallest_inverse_inertia: f64,
     /// An upper bound of the largest principal moment Jolt will store, kg·m².
     largest_moment: f64,
+    /// What the exact lever-arm ratios are multiplied by to bound the ratios from Jolt's
+    /// principal moments ([`RATIO_MARGIN`]); 1 where Jolt's moments are exact.
+    ratio_margin: f64,
     dofs: AllowedDofs,
 }
 
@@ -28,6 +31,17 @@ pub(crate) struct ReshapedMotion {
 /// relative to the largest moment: Jolt's Jacobi iteration converges to `f32` rounding, about
 /// 1e-7; this leaves a wide margin.
 const MOMENT_MARGIN: f64 = 1.0e-4;
+
+/// How far a lever-arm ratio from Jolt's `f32` decomposition of a tensor that is not diagonal
+/// may exceed the exact ratio, relative to it. Jolt's principal frame and moments reproduce the
+/// tensor up to a residual `E` with `|E| <= 8 u |I|_F`, and `limits::is_rigid_body_inertia`
+/// accepts only tensors whose smallest moment is at least `1001 · 8 u |I|_F`, so Jolt's tensor
+/// is at least `(1 - 1/1001)` times the exact one in the positive semidefinite order and its
+/// inverse at most `1001/1000` times the exact inverse. Every ratio is a sum of non-negative
+/// multiples of the inverse inertia's entries along fixed directions (and the two largest or
+/// all three of its eigenvalues), monotone in that order, so it grows by at most 1e-3; this
+/// doubles that.
+const RATIO_MARGIN: f64 = 2.0e-3;
 
 /// Jolt's `Vec3::IsNearZero` on a body's principal moments: at or below this squared length
 /// `MotionProperties::SetMassProperties` falls back to the inertia of a unit sphere.
@@ -49,6 +63,7 @@ impl ReshapedMotion {
             inverse_inertia: [[0.0; 3]; 3],
             smallest_inverse_inertia: 0.0,
             largest_moment: f64::INFINITY,
+            ratio_margin: 1.0,
             dofs,
         };
         if !dofs.has_rotation() {
@@ -93,14 +108,21 @@ impl ReshapedMotion {
             inverse_inertia: inverse(tensor),
             smallest_inverse_inertia: 1.0 / largest,
             largest_moment: largest * (1.0 + MOMENT_MARGIN),
+            ratio_margin: 1.0 + RATIO_MARGIN,
             ..zero
         }
     }
 
-    /// The lever-arm ratio of `held`, as [`PhysicsWorld::create_constraint`] computes it from
-    /// Jolt's principal moments: at one point, or the largest within the radius, and for a body
-    /// with a locked rotation the bound over every rotation of the body.
+    /// An upper bound of the lever-arm ratio of `held` as [`PhysicsWorld::create_constraint`]
+    /// computes it from Jolt's principal moments: at one point, or the largest within the
+    /// radius, and for a body with a locked rotation the bound over every rotation of the body.
     fn ratio(&self, held: HeldPoints) -> f64 {
+        self.exact_ratio(held) * self.ratio_margin
+    }
+
+    /// [`ratio`](Self::ratio) from the exact inverse inertia, without the margin for Jolt's
+    /// decomposition.
+    fn exact_ratio(&self, held: HeldPoints) -> f64 {
         let a = &self.inverse_inertia;
         let trace = a[0][0] + a[1][1] + a[2][2];
         let r = [held.lever.x, held.lever.y, held.lever.z].map(f64::from);
@@ -401,13 +423,87 @@ mod tests {
                     .map(|i| r[i] * (0..3).map(|j| w[i][j] * r[j]).sum::<f64>())
                     .sum();
                 let expected = (squared * trace - along) / f64::from(inverse_mass);
-                let ratio = motion.ratio(held);
+                let exact = motion.exact_ratio(held);
                 assert!(
-                    (ratio - expected).abs() <= 1e-4 * expected,
-                    "{index}: {ratio} {expected}"
+                    (exact - expected).abs() <= 1e-4 * expected,
+                    "{index}: {exact} {expected}"
                 );
+                assert!(motion.ratio(held) >= expected, "{index}");
             }
         }
+    }
+
+    /// The ratio Jolt's decomposition gives at `lever` on body `id`, which is not rotated: the
+    /// creation check's ratio, from the world inverse inertia Jolt derives.
+    fn jolt_ratio(world: &PhysicsWorld, id: BodyId, lever: Vec3) -> f64 {
+        let body = world.body(id).unwrap();
+        let w = body
+            .inverse_inertia()
+            .unwrap()
+            .map(|row| row.map(f64::from));
+        let r = [lever.x, lever.y, lever.z].map(f64::from);
+        let squared: f64 = r.iter().map(|c| c * c).sum();
+        let trace = w[0][0] + w[1][1] + w[2][2];
+        let along: f64 = (0..3)
+            .map(|i| r[i] * (0..3).map(|j| w[i][j] * r[j]).sum::<f64>())
+            .sum();
+        (squared * trace - along) * f64::from(body.mass().unwrap())
+    }
+
+    /// Near the worst conditioning oxijolt accepts, the padded prediction bounds the ratio from
+    /// Jolt's `f32` decomposition at every lever tried, though the exact one does not have to.
+    #[test]
+    fn the_padded_ratio_bounds_jolts_near_the_worst_conditioning() {
+        // Moments 1, 1 and 7e-4 kg·m² about axes turned off the body's: the smallest moment is
+        // about 4.95e-4 times the norm, just above `limits::is_rigid_body_inertia`'s 4.8e-4.
+        let moments = [1.0f64, 1.0, 7.0e-4];
+        let (c, s) = (0.6f64, 0.8f64);
+        let (c2, s2) = (0.28f64, 0.96f64);
+        // Rows of an orthonormal frame: a turn about z by atan(4/3), then about x.
+        let frame = [[c, -s * c2, s * s2], [s, c * c2, -c * s2], [0.0, s2, c2]];
+        let mut tensor = [[0.0f32; 3]; 3];
+        for i in 0..3 {
+            for j in i..3 {
+                let value: f64 = (0..3).map(|k| frame[i][k] * moments[k] * frame[j][k]).sum();
+                tensor[i][j] = value as f32;
+                tensor[j][i] = value as f32;
+            }
+        }
+        let inertia = crate::Inertia::Tensor(tensor);
+        let mut world = PhysicsWorld::new(WorldSettings::default()).unwrap();
+        let shape = Shape::new_sphere(0.5).unwrap();
+        let id = world
+            .create_body(
+                &shape,
+                &BodySettings::new_dynamic().mass_and_inertia(1.0, inertia),
+            )
+            .unwrap();
+        let provided = crate::body::MassOverride::MassAndInertia { mass: 1.0, inertia };
+        let motion =
+            ReshapedMotion::new(&mass_properties(&shape, Some(provided)), AllowedDofs::ALL);
+        let mut worst_exact = 0.0f64;
+        for step in 0..2000 {
+            // Points spread over the unit sphere (a spiral).
+            let t = (step as f64 + 0.5) / 2000.0;
+            let z = 1.0 - 2.0 * t;
+            let angle = step as f64 * 2.399963;
+            let radial = (1.0 - z * z).sqrt();
+            let lever = Vec3::new(
+                (radial * angle.cos()) as f32,
+                (radial * angle.sin()) as f32,
+                z as f32,
+            );
+            let held = HeldPoints { lever, radius: 0.0 };
+            let jolt = jolt_ratio(&world, id, lever);
+            assert!(
+                motion.ratio(held) >= jolt,
+                "{lever:?}: {} < {jolt}",
+                motion.ratio(held)
+            );
+            worst_exact = worst_exact.max(jolt / motion.exact_ratio(held) - 1.0);
+        }
+        println!("largest excess of Jolt's ratio over the exact one: {worst_exact:e}");
+        assert!(worst_exact < RATIO_MARGIN);
     }
 
     #[test]
