@@ -807,9 +807,33 @@ impl ConstraintRef<'_, SixDofConstraint> {
         unsafe { JPH_SixDOFConstraint_GetTotalLambdaMotorRotation(self.ptr(), &mut value) };
         Vec3::from_jph(value)
     }
+    /// Force (N) or torque (N·m) friction applies along `axis` while its motor is off.
+    pub fn max_friction(&self, axis: SixDofConstraintAxis) -> f32 {
+        // SAFETY: the caller borrows the world that owns the constraint; the getter reads a
+        // member.
+        unsafe { JPH_SixDOFConstraint_GetMaxFriction(self.ptr(), axis.to_jph()) }
+    }
 }
 
 impl ConstraintMut<'_, SixDofConstraint> {
+    /// Sets the force (N) or torque (N·m) friction applies along `axis` while its motor is
+    /// off, finite and at least 0, as
+    /// [`SixDofConstraintSettings::max_friction`](crate::SixDofConstraintSettings::max_friction)
+    /// does at creation. Wakes the constraint's bodies.
+    /// Not part of [`WorldState`](crate::WorldState):
+    /// [`PhysicsWorld::restore_state`](crate::PhysicsWorld::restore_state) does not undo it.
+    pub fn set_max_friction(
+        &mut self,
+        axis: SixDofConstraintAxis,
+        friction: f32,
+    ) -> Result<(), ConstraintError> {
+        check_friction(friction)?;
+        // SAFETY: as in `set_motor_state`.
+        unsafe { JPH_SixDOFConstraint_SetMaxFriction(self.ptr(), axis.to_jph(), friction) };
+        self.wake_bodies();
+        Ok(())
+    }
+
     /// Switches the motor of `axis` and wakes the constraint's bodies.
     pub fn set_motor_state(&mut self, axis: SixDofConstraintAxis, state: MotorState) {
         // SAFETY: the world is borrowed mutably through this view and owns the constraint; no

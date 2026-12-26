@@ -669,6 +669,8 @@ fn every_setter_wakes_the_constraint_bodies() {
         .set_max_friction_torque(1.0));
     assert_wakes!(sleeping_pair(&six_dof_settings()), |c| c
         .set_motor_settings(SixDofConstraintAxis::RotationX, motor));
+    assert_wakes!(sleeping_pair(&six_dof_settings()), |c| c
+        .set_max_friction(SixDofConstraintAxis::RotationY, 1.0));
     let path = || {
         let mut world = world(Vec3::ZERO, 1);
         let (body, id) = path_scene(&mut world, RVec3::ZERO, Quat::IDENTITY, &s_curve());
@@ -1084,6 +1086,39 @@ fn six_dof_settings() -> SixDofConstraintSettings {
         settings = settings.axis(axis, SixDofAxis::Fixed);
     }
     settings
+}
+
+#[test]
+fn six_dof_friction_changes_live() {
+    let mut world = world(Vec3::ZERO, 1);
+    let (body, joint) = six_dof(&mut world, six_dof_settings());
+    let y = SixDofConstraintAxis::RotationY;
+    assert_eq!(world.constraint(joint).unwrap().max_friction(y), 0.0);
+    world
+        .body_mut(body)
+        .unwrap()
+        .set_angular_velocity(Vec3::new(0.0, 3.0, 0.0))
+        .unwrap();
+    step(&mut world, 10);
+    let free = world.body(body).unwrap().angular_velocity().y;
+    assert!(free > 2.5, "spun down without friction: {free}");
+    let mut c = world.constraint_mut(joint).unwrap();
+    assert!(matches!(
+        c.set_max_friction(y, -1.0),
+        Err(ConstraintError::InvalidValue(_))
+    ));
+    assert!(matches!(
+        c.set_max_friction(y, f32::NAN),
+        Err(ConstraintError::InvalidValue(_))
+    ));
+    c.set_max_friction(y, 1.0e4).unwrap();
+    assert_eq!(world.constraint(joint).unwrap().max_friction(y), 1.0e4);
+    step(&mut world, 10);
+    let braked = world.body(body).unwrap().angular_velocity().y;
+    assert!(
+        braked.abs() < 0.1,
+        "friction did not stop the spin: {braked}"
+    );
 }
 
 #[test]

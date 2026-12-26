@@ -300,6 +300,7 @@ check it at its boundary.
 | `ConstraintMut::<HingeConstraint>::set_target_angular_velocity` | `MAX_ANGULAR_VELOCITY` | `constraint_targets_are_bounded` |
 | `ConstraintMut::<HingeConstraint>::set_limits` | Jolt's hinge ranges, `min == max` only with a soft spring | `hinge_setters_check_their_values` |
 | `ConstraintMut::<HingeConstraint>::set_max_friction_torque` | finite, at least 0; Jolt clamps the friction impulse to `dt · limit` | `constraint_friction_at_f32_max_steps_finitely` |
+| `ConstraintMut::<SixDofConstraint>::set_max_friction`, `ConstraintRef::<SixDofConstraint>::max_friction` | finite, at least 0, per axis; Jolt clamps the friction impulse to `dt · limit` | `six_dof_friction_changes_live`, `every_setter_wakes_the_constraint_bodies` |
 | `SliderConstraintSettings::limits`, `ConstraintMut::<SliderConstraint>::set_limits`, `remove_limits` | `min` in `[-MAX_SHAPE_EXTENT, 0]`, `max` in `[0, MAX_SHAPE_EXTENT]`, `min == max` only with a soft spring | `slider_cone_swing_twist_and_six_dof_targets_are_bounded` |
 | `ConstraintMut::<SliderConstraint>::set_target_position` | `MAX_SHAPE_EXTENT`; Jolt clamps it to the limits | `slider_cone_swing_twist_and_six_dof_targets_are_bounded` |
 | `ConstraintMut::<SliderConstraint>::set_target_velocity` | `MAX_LINEAR_VELOCITY` | `slider_cone_swing_twist_and_six_dof_targets_are_bounded` |
