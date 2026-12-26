@@ -438,7 +438,8 @@ impl BodySettings {
     /// definite and well conditioned ([`Inertia`] and [docs/limits.md#provided-inertia] have the
     /// details).
     ///
-    /// [`BodyMut::set_shape`] computes the inertia from the new shape again.
+    /// [`BodyMut::set_shape`] computes the inertia from the new shape again;
+    /// [`BodyMut::set_shape_with_mass_and_inertia`] gives the body a mass and inertia again.
     /// [`RagdollSettings::new_stabilized`] refuses parts with a provided inertia.
     ///
     /// ```
@@ -458,6 +459,7 @@ impl BodySettings {
     /// [`limits::MIN_PROVIDED_INERTIA`]: crate::limits::MIN_PROVIDED_INERTIA
     /// [docs/limits.md#provided-inertia]: https://github.com/pockerhead/oxijolt/blob/main/docs/limits.md#provided-inertia
     /// [`BodyMut::set_shape`]: crate::BodyMut::set_shape
+    /// [`BodyMut::set_shape_with_mass_and_inertia`]: crate::BodyMut::set_shape_with_mass_and_inertia
     /// [`RagdollSettings::new_stabilized`]: crate::RagdollSettings::new_stabilized
     #[must_use]
     pub fn mass_and_inertia(mut self, mass: f32, inertia: Inertia) -> Self {

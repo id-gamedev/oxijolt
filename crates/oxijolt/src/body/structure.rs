@@ -11,9 +11,9 @@ use super::{
     SENSOR_SHAPE_RULE, STATIC_SHAPE_RULE,
 };
 use crate::constraint::ReshapedMotion;
-use crate::limits::{is_mass, is_vertex_inverse_mass, MASS_RULE};
+use crate::limits::{check_provided_inertia, is_mass, is_vertex_inverse_mass, MASS_RULE};
 use crate::shape::static_only_leaves_are_meshes_of;
-use crate::{AllowedDofs, BodyError, RVec3, Shape, Vec3};
+use crate::{AllowedDofs, BodyError, Inertia, RVec3, Shape, Vec3};
 
 /// How a body uses a shape: what decides which shapes and masses it may take.
 #[derive(Clone, Copy, Debug)]
@@ -257,7 +257,53 @@ impl BodyMut<'_> {
         mass: Option<f32>,
         activation: Activation,
     ) -> Result<(), BodyError> {
-        self.change_shape(shape, mass, activation, NeighbourWake::Enclosing)
+        self.change_shape(
+            shape,
+            mass.map(MassOverride::Mass),
+            activation,
+            NeighbourWake::Enclosing,
+        )
+    }
+
+    /// Gives the body a new shape as [`set_shape`](Self::set_shape) does, with `mass` (kg) and
+    /// `inertia` (kg·m² about the new shape's centre of mass, in the body's frame) instead of
+    /// the shape's own mass properties: the mass properties a body created with `shape` and
+    /// [`BodySettings::mass_and_inertia`] would have. Use it to keep a body's provided mass
+    /// properties when its shape changes.
+    ///
+    /// The mass and inertia follow the rules of [`BodySettings::mass_and_inertia`], checked
+    /// also for a static body that cannot move, which ignores them. Fails, changing nothing, as
+    /// `set_shape` does, and with [`BodyError::InvalidValue`] for a mass or inertia
+    /// [`PhysicsWorld::create_body`] would refuse.
+    ///
+    /// [`BodySettings::mass_and_inertia`]: crate::BodySettings::mass_and_inertia
+    /// [`PhysicsWorld::create_body`]: crate::PhysicsWorld::create_body
+    pub fn set_shape_with_mass_and_inertia(
+        &mut self,
+        shape: &Shape,
+        mass: f32,
+        inertia: Inertia,
+        activation: Activation,
+    ) -> Result<(), BodyError> {
+        self.change_shape(
+            shape,
+            Some(MassOverride::MassAndInertia { mass, inertia }),
+            activation,
+            NeighbourWake::Enclosing,
+        )
+    }
+
+    /// Checks whether [`set_shape_with_mass_and_inertia`](Self::set_shape_with_mass_and_inertia)
+    /// with these arguments would succeed, without changing anything, as
+    /// [`check_shape`](Self::check_shape) does for [`set_shape`](Self::set_shape).
+    pub fn check_shape_with_mass_and_inertia(
+        &self,
+        shape: &Shape,
+        mass: f32,
+        inertia: Inertia,
+    ) -> Result<(), BodyError> {
+        self.check_shape_change(shape, Some(MassOverride::MassAndInertia { mass, inertia }))
+            .map(|_| ())
     }
 
     /// Checks whether [`set_shape`](Self::set_shape) with `shape` and `mass` would succeed,
@@ -294,7 +340,8 @@ impl BodyMut<'_> {
     /// It lives on `BodyMut` because some of the checks (a character, vehicle, ragdoll or
     /// constraint holding the body) read the world beyond the body.
     pub fn check_shape(&self, shape: &Shape, mass: Option<f32>) -> Result<(), BodyError> {
-        self.check_shape_change(shape, mass).map(|_| ())
+        self.check_shape_change(shape, mass.map(MassOverride::Mass))
+            .map(|_| ())
     }
 
     /// Gives the body a new shape as [`set_shape`](Self::set_shape) does, but wakes only the
@@ -328,7 +375,12 @@ impl BodyMut<'_> {
         for &(min, max) in regions {
             check_box(min, max)?;
         }
-        self.change_shape(shape, mass, activation, NeighbourWake::Regions(regions))
+        self.change_shape(
+            shape,
+            mass.map(MassOverride::Mass),
+            activation,
+            NeighbourWake::Regions(regions),
+        )
     }
 
     /// What [`set_shape`](Self::set_shape) and [`set_shape_waking_in`](Self::set_shape_waking_in)
@@ -336,7 +388,7 @@ impl BodyMut<'_> {
     fn change_shape(
         &mut self,
         shape: &Shape,
-        mass: Option<f32>,
+        mass: Option<MassOverride>,
         activation: Activation,
         wake: NeighbourWake<'_>,
     ) -> Result<(), BodyError> {
@@ -400,12 +452,15 @@ impl BodyMut<'_> {
     fn check_shape_change(
         &self,
         shape: &Shape,
-        mass: Option<f32>,
+        mass: Option<MassOverride>,
     ) -> Result<(ShapeChange, Option<JPH_MassProperties>), BodyError> {
         self.check_shape_owner()?;
         self.reject_soft_body()?;
         if let Some(mass) = mass {
-            require(is_mass(mass), MASS_RULE)?;
+            require(is_mass(mass.mass()), MASS_RULE)?;
+            if let Some(tensor) = mass.tensor() {
+                check_provided_inertia(mass.mass(), tensor).map_err(BodyError::InvalidValue)?;
+            }
         }
         let before = self.shape_change()?;
         require(
@@ -418,7 +473,7 @@ impl BodyMut<'_> {
                 motion_type: before.motion_type,
                 can_move: before.can_move,
                 sensor: before.sensor,
-                mass: mass.map(MassOverride::Mass),
+                mass,
             },
         )?;
         if let (MotionType::Dynamic, Some(properties)) = (before.motion_type, &properties) {

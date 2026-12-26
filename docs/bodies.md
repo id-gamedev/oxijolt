@@ -96,7 +96,10 @@ or, when it is not diagonal, is not positive definite and well conditioned
 ([limits](limits.md#provided-inertia)).
 
 `BodyMut::set_shape` computes the mass properties from the new shape again, with the mass it is
-given. `RagdollSettings::new_stabilized` refuses parts with a provided inertia: Jolt's
+given. `BodyMut::set_shape_with_mass_and_inertia` gives the body a provided mass and inertia again
+with the new shape, under the same rules (`check_shape_with_mass_and_inertia` asks first), so a
+body whose mass properties come from the game keeps them through a shape change.
+`RagdollSettings::new_stabilized` refuses parts with a provided inertia: Jolt's
 stabilization rescales the inertia with the part's new mass.
 
 `BodyRef::inverse_inertia` reads back what Jolt uses: the inverse inertia tensor about the centre

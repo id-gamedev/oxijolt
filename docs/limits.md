@@ -760,7 +760,8 @@ mass rule:
 
 `RagdollSettings::new_stabilized` refuses parts with a provided inertia: `Ragdoll::Stabilize`
 multiplies the tensor by the part's new mass over its old (`Ragdoll.cpp:130-140`), which can take a
-moment below the floor. `BodyMut::set_shape` computes the inertia from the new shape again.
+moment below the floor. `BodyMut::set_shape` computes the inertia from the new shape again;
+`BodyMut::set_shape_with_mass_and_inertia` checks a provided inertia by the rules above.
 
 ## Soft body inertia
 

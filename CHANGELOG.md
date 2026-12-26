@@ -35,6 +35,9 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
   its current frequency-mode springs and motors are checked again with the new mass properties,
   refusing the shape with `BodyError::InvalidValue` when one fails; afterwards the constraints
   bound spring changes by the new mass and inertia. A vehicle's chassis still refuses.
+- `BodyMut::set_shape_with_mass_and_inertia` and `check_shape_with_mass_and_inertia` change a
+  body's shape and give it a provided mass and inertia, checked as `BodySettings::mass_and_inertia`
+  is, instead of the new shape's own.
 
 ### Changed
 

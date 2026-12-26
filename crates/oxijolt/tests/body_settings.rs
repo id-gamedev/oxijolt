@@ -765,6 +765,89 @@ fn set_shape_recomputes_provided_inertia_from_the_shape() {
     assert_ne!(after, spin_after_unit_impulse(&shape, &provided));
 }
 
+#[test]
+fn set_shape_with_mass_and_inertia_keeps_the_given_mass_properties() {
+    let inertia = Inertia::Tensor([[2.0, 0.3, 0.0], [0.3, 1.5, 0.1], [0.0, 0.1, 3.0]]);
+    let provided = BodySettings::new_dynamic().mass_and_inertia(3.0, inertia);
+    let mut world = world(Vec3::ZERO, 1);
+    let id = world
+        .create_body(&Shape::new_sphere(0.5).unwrap(), &provided)
+        .unwrap();
+    let shape = plank();
+    let mut body = world.body_mut(id).unwrap();
+    assert_eq!(
+        body.check_shape_with_mass_and_inertia(&shape, 3.0, inertia),
+        Ok(())
+    );
+    body.set_shape_with_mass_and_inertia(&shape, 3.0, inertia, Activation::DontActivate)
+        .unwrap();
+    assert_eq!(body.mass(), Some(3.0));
+    body.add_angular_impulse(Vec3::new(1.0, 1.0, 1.0)).unwrap();
+    let after = world.body(id).unwrap().angular_velocity();
+    assert_eq!(after, spin_after_unit_impulse(&shape, &provided));
+    assert_ne!(
+        after,
+        spin_after_unit_impulse(&shape, &BodySettings::new_dynamic().mass(3.0))
+    );
+}
+
+#[test]
+fn set_shape_with_mass_and_inertia_refuses_what_create_body_refuses() {
+    let mut world = world(Vec3::ZERO, 1);
+    let id = world
+        .create_body(&plank(), &BodySettings::new_dynamic())
+        .unwrap();
+    let principal = |x: f32, y: f32, z: f32| Inertia::Principal(Vec3::new(x, y, z));
+    let asymmetric = Inertia::Tensor([[1.0, 0.1, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+    for (mass, inertia, phrase) in [
+        (1.0, principal(f32::NAN, 1.0, 1.0), VALUES),
+        (1.0, asymmetric, VALUES),
+        (1.0, principal(1.0, 1.0, 5.0e-7), FLOOR),
+        (
+            1.0,
+            principal(1.0, 1.0, f32_at_most(ceiling(1.0) * 1.01)),
+            CEILING,
+        ),
+        (0.0, principal(1.0, 1.0, 1.0), MASS),
+    ] {
+        let mut body = world.body_mut(id).unwrap();
+        let before = body.inverse_inertia();
+        for result in [
+            body.check_shape_with_mass_and_inertia(&plank(), mass, inertia),
+            body.set_shape_with_mass_and_inertia(&plank(), mass, inertia, Activation::Activate),
+        ] {
+            match result {
+                Err(BodyError::InvalidValue(rule)) => {
+                    assert!(rule.contains(phrase), "{inertia:?}: {rule}")
+                }
+                other => panic!("{inertia:?} with {mass} kg: {other:?}"),
+            }
+        }
+        assert_eq!(body.inverse_inertia(), before);
+    }
+    // A static body that cannot move ignores the mass properties, which are still checked.
+    let floor = world
+        .create_body(&plank(), &BodySettings::new_static())
+        .unwrap();
+    let mut floor = world.body_mut(floor).unwrap();
+    assert!(floor
+        .set_shape_with_mass_and_inertia(
+            &plank(),
+            1.0,
+            principal(1.0, 1.0, 5.0e-7),
+            Activation::Activate
+        )
+        .is_err());
+    floor
+        .set_shape_with_mass_and_inertia(
+            &plank(),
+            1.0,
+            principal(1.0, 1.0, 1.0),
+            Activation::Activate,
+        )
+        .unwrap();
+}
+
 /// The smallest scale `s` in `[low, high]`, to about 1e-6 relative, for which a body of `mass`
 /// with `inertia(s)` is accepted, given that `low` is refused and `high` accepted; returns the
 /// accepted inertia and the refused one just below it.
