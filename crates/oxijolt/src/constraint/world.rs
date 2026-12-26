@@ -428,8 +428,12 @@ impl PhysicsWorld {
     ///
     /// Frames given in [`ConstraintSpace::WorldSpace`] are world space at the time the
     /// constraint is created; Jolt turns them into each body's own frame then. Both bodies must
-    /// be bodies of this world, different, and neither the inner body of a character nor a part
-    /// of a ragdoll ([`ConstraintError::Body`]). Except for a gear, a rack and pinion and a
+    /// be bodies of this world, different, and not the inner body of a character
+    /// ([`ConstraintError::Body`]). A ragdoll part may be one of them, held to another body
+    /// (a hand on a lever) or to another part; while the constraint exists,
+    /// [`remove_ragdoll`](Self::remove_ragdoll) and
+    /// [`RagdollMut::set_motion_type`](crate::RagdollMut::set_motion_type) refuse its ragdoll
+    /// ([`BodyError::UsedByConstraint`]). Except for a gear, a rack and pinion and a
     /// pulley, one of them may be static or kinematic, which anchors the constraint to the world
     /// or to the kinematic body. Those three need two dynamic bodies
     /// ([`ConstraintError::NotDynamic`]): Jolt's solver parts for them read both bodies' motion
@@ -541,13 +545,11 @@ impl PhysicsWorld {
             ));
         }
         for body in [body1, body2] {
-            // The character and the ragdoll destroy these bodies themselves, behind the body
-            // guard, which the constraint would outlive.
+            // The character destroys its inner body itself, behind the body guard, which the
+            // constraint would outlive. A ragdoll destroys its parts too, but `remove_ragdoll`
+            // refuses while a constraint uses one.
             if self.is_inner_body(body) {
                 return Err(ConstraintError::Body(BodyError::OwnedByCharacter(body)));
-            }
-            if self.is_ragdoll_body(body) {
-                return Err(ConstraintError::Body(BodyError::OwnedByRagdoll(body)));
             }
             // Jolt's constraints cannot operate on soft bodies (`Docs/Architecture.md:462`).
             if self

@@ -6,7 +6,7 @@ mod common;
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use common::math::wide;
-use common::ragdoll::{humanoid_settings, ragdoll_world};
+use common::ragdoll::ragdoll_world;
 use common::*;
 use oxijolt::*;
 
@@ -267,23 +267,10 @@ fn bodies_of_constraints_cannot_be_removed() {
 }
 
 #[test]
-fn constraints_refuse_ragdoll_parts_inner_bodies_and_one_body() {
+fn constraints_refuse_inner_bodies_and_one_body() {
     let (mut world, layers) = ragdoll_world(1);
     let anchor = add_anchor(&mut world, RVec3::new(0.0, 5.0, 0.0));
     let point = PointConstraintSettings::new(RVec3::new(0.0, 4.0, 0.0));
-
-    let ragdoll = world
-        .create_ragdoll(
-            &humanoid_settings(layers.ragdoll),
-            None,
-            Activation::Activate,
-        )
-        .unwrap();
-    let part = world.ragdoll(ragdoll).unwrap().body_ids()[0];
-    assert_eq!(
-        world.create_constraint(anchor, part, &point),
-        Err(ConstraintError::Body(BodyError::OwnedByRagdoll(part)))
-    );
 
     let capsule = Shape::new_capsule(0.7, 0.4).unwrap();
     let character = world

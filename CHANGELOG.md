@@ -20,6 +20,9 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
   rotation refuses non-zero frequency-mode springs on its rotation parts (hinge, swing-twist and
   six-DOF rotation motors and the hinge limits spring), the default motor spring included; use
   stiffness-mode springs there.
+- `PhysicsWorld::create_constraint` accepts ragdoll parts, so a part can be held to another body or
+  to another part. While such a constraint exists, `remove_ragdoll` and
+  `RagdollMut::set_motion_type` refuse the ragdoll with `RagdollError::Body(UsedByConstraint)`.
 
 ### Changed
 

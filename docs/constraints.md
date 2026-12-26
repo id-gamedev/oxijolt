@@ -82,8 +82,11 @@ frame X is the twist or hinge axis, and Y and Z are the swing axes.
 
 ## Bodies
 
-- Both bodies belong to the world and are different. Neither may be a character's inner body, a
-  ragdoll part or a soft body (`ConstraintError::Body`).
+- Both bodies belong to the world and are different. Neither may be a character's inner body or a
+  soft body (`ConstraintError::Body`). A ragdoll part may be held, to another body (a hand on a
+  lever) or to another part; while the constraint exists, `remove_ragdoll` and
+  `RagdollMut::set_motion_type` refuse its ragdoll with `BodyError::UsedByConstraint`, so remove
+  the constraint first.
 - Except for a gear, a rack and pinion and a pulley, one body may be static or kinematic, which
   anchors the constraint to the world or to the kinematic body. Those three need two dynamic bodies
   (`ConstraintError::NotDynamic`): Jolt 5.7's solver parts for them read both bodies' motion

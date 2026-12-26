@@ -771,6 +771,11 @@ factor, initial velocity) at the part's bind pose in world space, and the joint 
   try for high falls.
 - **Lifecycle.** `remove_ragdoll` removes the parts and wakes what rested on them; `remove_body`
   refuses a part.
+- **Holding a part.** A world constraint may hold a part, to another body (a hand grabbing a
+  lever) or to another part. While one does, `remove_ragdoll` and `RagdollMut::set_motion_type`
+  refuse the ragdoll (`BodyError::UsedByConstraint` naming the part, inside `RagdollError::Body`):
+  the constraint would outlive the parts, or the motion types its checks used. Remove the
+  constraint first; `constraints_of_body` lists them.
 - **Animation skeletons.** A `SkeletonMapper` (Jolt's `SkeletonMapper`) maps poses between the
   ragdoll's skeleton and a detailed animation skeleton. Joints are matched by name, and the
   animation skeleton keeps the ragdoll's hierarchy; it may add joints between the ragdoll's, above
