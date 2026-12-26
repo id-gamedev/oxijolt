@@ -23,6 +23,11 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
 - `PhysicsWorld::create_constraint` accepts ragdoll parts, so a part can be held to another body or
   to another part. While such a constraint exists, `remove_ragdoll` and
   `RagdollMut::set_motion_type` refuse the ragdoll with `RagdollError::Body(UsedByConstraint)`.
+- `VehicleMut::set_wheel_angular_velocity` (wheeled vehicles and motorcycles),
+  `set_wheel_rotation_angle`, `set_engine_rpm` and `set_gear` restore a vehicle's drivetrain state
+  after a rebuild (Jolt `Wheel::SetAngularVelocity`, `SetRotationAngle`,
+  `VehicleEngine::SetCurrentRPM`, `VehicleTransmission::Set`), and `VehicleRef::clutch_friction`
+  reads the clutch.
 
 ### Changed
 

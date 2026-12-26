@@ -861,3 +861,186 @@ fn a_chassis_with_provided_inertia_drives_finitely() {
     assert!(length(body.angular_velocity()).is_finite());
     assert!(position[2] > 2.0, "{position:?}");
 }
+
+/// The wheel, engine and transmission state a rebuild restores.
+#[derive(Clone, Debug, PartialEq)]
+struct DriveState {
+    wheel_speeds: Vec<f32>,
+    wheel_angles: Vec<f32>,
+    rpm: f32,
+    gear: i32,
+    clutch: f32,
+}
+
+fn drive_state(world: &PhysicsWorld, car: VehicleId) -> DriveState {
+    let vehicle = world.vehicle(car).unwrap();
+    let wheels = vehicle.wheels();
+    DriveState {
+        wheel_speeds: wheels.iter().map(|w| w.angular_velocity).collect(),
+        wheel_angles: wheels.iter().map(|w| w.rotation_angle).collect(),
+        rpm: vehicle.engine_rpm(),
+        gear: vehicle.current_gear(),
+        clutch: vehicle.clutch_friction(),
+    }
+}
+
+fn restore_drive_state(world: &mut PhysicsWorld, car: VehicleId, state: &DriveState) {
+    let mut vehicle = world.vehicle_mut(car).unwrap();
+    for (index, (&speed, &angle)) in state
+        .wheel_speeds
+        .iter()
+        .zip(&state.wheel_angles)
+        .enumerate()
+    {
+        let index = index as u32;
+        vehicle.set_wheel_angular_velocity(index, speed).unwrap();
+        vehicle.set_wheel_rotation_angle(index, angle).unwrap();
+    }
+    vehicle.set_engine_rpm(state.rpm).unwrap();
+    vehicle.set_gear(state.gear, state.clutch).unwrap();
+}
+
+#[test]
+fn a_rebuilt_car_takes_back_its_wheel_engine_and_transmission_state() {
+    // Three identical worlds drive the same car; two rebuild their vehicle on the same
+    // chassis, and one of those restores the drive state.
+    let gentle = DriverInput {
+        forward: 0.3,
+        ..DriverInput::default()
+    };
+    let mut worlds: Vec<(PhysicsWorld, BodyId, VehicleId)> =
+        (0..3).map(|_| settled_car()).collect();
+    for (world, _, car) in &mut worlds {
+        drive(world, *car, gentle, 90);
+    }
+    let state = drive_state(&worlds[0].0, worlds[0].2);
+    assert!(state.gear >= 1 && state.rpm > 1000.0, "{state:?}");
+    assert!(state.wheel_speeds.iter().all(|&w| w > 1.0), "{state:?}");
+    let tester = worlds[0].0.vehicle(worlds[0].2).unwrap().collision_tester();
+    for (index, (world, chassis, car)) in worlds.iter_mut().enumerate().skip(1) {
+        world.remove_vehicle(*car).unwrap();
+        *car = world
+            .create_wheeled_vehicle(*chassis, &car_settings(tester))
+            .unwrap();
+        assert_ne!(drive_state(world, *car), state);
+        if index == 1 {
+            restore_drive_state(world, *car, &state);
+            assert_eq!(drive_state(world, *car), state);
+        }
+        world
+            .vehicle_mut(*car)
+            .unwrap()
+            .set_gravity(GRAVITY)
+            .unwrap();
+    }
+
+    // One step later the restored engine and wheels carry on from where they were, much closer
+    // to the car that was never rebuilt than the rebuilt car that starts from rest. They are not
+    // the same: the tire impulses of the last step, which Jolt's next step reads and no setter
+    // restores, start at 0.
+    for (world, _, car) in &mut worlds {
+        drive(world, *car, gentle, 1);
+    }
+    let [expected, restored, fresh] = [0, 1, 2].map(|i| drive_state(&worlds[i].0, worlds[i].2));
+    assert_eq!(restored.gear, expected.gear);
+    let error = |got: &DriveState| {
+        let wheels: f32 = got
+            .wheel_speeds
+            .iter()
+            .zip(&expected.wheel_speeds)
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        (wheels, (got.rpm - expected.rpm).abs())
+    };
+    let (restored_wheels, restored_rpm) = error(&restored);
+    let (fresh_wheels, fresh_rpm) = error(&fresh);
+    assert!(
+        restored_wheels < fresh_wheels && restored_rpm < 0.25 * fresh_rpm,
+        "{expected:?}\n{restored:?}\n{fresh:?}"
+    );
+    assert_eq!(restored.wheel_angles, expected.wheel_angles);
+    assert_eq!(restored.clutch, expected.clutch);
+}
+
+#[test]
+fn drive_state_setters_refuse_values_out_of_range_and_change_nothing() {
+    let (mut world, _, car) = settled_car();
+    drive(&mut world, car, throttle(0.0), 30);
+    let before = drive_state(&world, car);
+    let invalid = |result: Result<(), VehicleError>| {
+        assert!(
+            matches!(result, Err(VehicleError::InvalidValue(_))),
+            "{result:?}"
+        )
+    };
+    let tau = 2.0 * std::f32::consts::PI;
+    // The wheel rim may turn at most as fast as the fastest body may move, measured in f64.
+    let rim_fits = |w: f32| {
+        f64::from(w) * f64::from(WHEEL_RADIUS) <= f64::from(limits::MAX_BODY_LINEAR_VELOCITY)
+    };
+    let mut fastest = limits::MAX_BODY_LINEAR_VELOCITY / WHEEL_RADIUS;
+    while !rim_fits(fastest) {
+        fastest = fastest.next_down();
+    }
+    while rim_fits(fastest.next_up()) {
+        fastest = fastest.next_up();
+    }
+    let mut vehicle = world.vehicle_mut(car).unwrap();
+    let wheels = before.wheel_speeds.len() as u32;
+    invalid(vehicle.set_wheel_angular_velocity(wheels, 1.0));
+    invalid(vehicle.set_wheel_rotation_angle(wheels, 1.0));
+    for speed in [
+        f32::NAN,
+        f32::INFINITY,
+        fastest.next_up(),
+        -fastest.next_up(),
+    ] {
+        invalid(vehicle.set_wheel_angular_velocity(0, speed));
+    }
+    for angle in [f32::NAN, tau, -tau, f32::INFINITY] {
+        invalid(vehicle.set_wheel_rotation_angle(0, angle));
+    }
+    // Jolt's default engine turns between 1000 and 6000 rpm.
+    for rpm in [f32::NAN, 999.9, 6000.1] {
+        invalid(vehicle.set_engine_rpm(rpm));
+    }
+    // Jolt's default transmission has five forward gears and one reverse gear.
+    for (gear, clutch) in [(6, 1.0), (-2, 1.0), (1, -0.1), (1, 1.1), (1, f32::NAN)] {
+        invalid(vehicle.set_gear(gear, clutch));
+    }
+    assert_eq!(drive_state(&world, car), before);
+
+    let mut vehicle = world.vehicle_mut(car).unwrap();
+    vehicle.set_wheel_angular_velocity(0, fastest).unwrap();
+    vehicle.set_wheel_angular_velocity(1, -fastest).unwrap();
+    vehicle
+        .set_wheel_rotation_angle(0, tau.next_down())
+        .unwrap();
+    vehicle
+        .set_wheel_rotation_angle(1, -tau.next_down())
+        .unwrap();
+    vehicle.set_engine_rpm(1000.0).unwrap();
+    vehicle.set_engine_rpm(6000.0).unwrap();
+    vehicle.set_gear(-1, 0.0).unwrap();
+    vehicle.set_gear(0, 0.5).unwrap();
+    vehicle.set_gear(5, 1.0).unwrap();
+    let vehicle = world.vehicle(car).unwrap();
+    assert_eq!(vehicle.wheel(0).unwrap().angular_velocity, fastest);
+    assert_eq!(vehicle.engine_rpm(), 6000.0);
+    assert_eq!(
+        (vehicle.current_gear(), vehicle.clutch_friction()),
+        (5, 1.0)
+    );
+    for _ in 0..30 {
+        step(&mut world, 1);
+        let state = drive_state(&world, car);
+        assert!(
+            state.wheel_speeds.iter().all(|w| w.is_finite()),
+            "{state:?}"
+        );
+        assert!(
+            state.wheel_angles.iter().all(|a| a.abs() < tau),
+            "{state:?}"
+        );
+    }
+}
