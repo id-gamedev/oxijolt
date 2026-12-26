@@ -17,6 +17,9 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
   ceilings and Jolt clamps them to the body's maxima, instead of refusing anything above Jolt's
   default maxima.
 
+- `PhysicsWorld::rebase` accepts any finite translation, so a floating origin that jumps far
+  moves in one call, instead of refusing translations above `2 * limits::MAX_POSITION` per axis.
+
 - `oxi-jolt` re-exports `oxijolt` under the Rust name `oxi_jolt` and forwards its Cargo features.
 
 ## 2.0.1 — 2026-12-15

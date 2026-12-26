@@ -40,10 +40,7 @@ fn max_position_follows_the_precision_of_real() {
 #[test]
 fn position_checks_accept_their_bound_and_reject_beyond() {
     type Check = fn(RVec3) -> bool;
-    let checks: [(Check, Real); 2] = [
-        (is_in_frame, MAX_POSITION),
-        (is_frame_displacement, 2.0 * MAX_POSITION),
-    ];
+    let checks: [(Check, Real); 1] = [(is_in_frame, MAX_POSITION)];
     for (check, bound) in checks {
         for v in real_on_axes(bound) {
             assert!(check(v), "{v:?}");

@@ -120,25 +120,43 @@ fn world_gravity_is_bounded_by_max_acceleration() {
 }
 
 #[test]
-fn rebase_translation_is_bounded_by_twice_the_frame() {
+fn rebase_translation_needs_only_be_finite() {
     let mut world = empty_world();
     let id = world
         .create_body(&sphere(), &BodySettings::new_dynamic())
         .unwrap();
-    let span = 2.0 * limits::MAX_POSITION;
-    // The translation is bounded; the resulting position is only checked to be finite.
+    // One rebase may cross any number of frames: a floating origin that jumps far moves in one
+    // call. The resulting position is only checked to be finite.
+    let far = 1.0e6 * limits::MAX_POSITION;
     world
-        .rebase(&[id], Quat::IDENTITY, RVec3::new(span, 0.0, 0.0))
+        .rebase(&[id], Quat::IDENTITY, RVec3::new(far, 0.0, 0.0))
+        .unwrap();
+    assert_eq!(world.body(id).unwrap().position().x, far);
+    world
+        .rebase(&[id], Quat::IDENTITY, RVec3::new(-far, 0.0, 0.0))
         .unwrap();
     let before = body_bits(&world, id);
-    for translation in real_on_axes(span.next_up()) {
-        assert!(body_invalid(world.rebase(
-            &[id],
-            Quat::IDENTITY,
-            translation
-        )));
-        assert_eq!(body_bits(&world, id), before);
+    for bad in [Real::INFINITY, Real::NEG_INFINITY, Real::NAN] {
+        for translation in real_on_axes(bad) {
+            assert!(body_invalid(world.rebase(
+                &[id],
+                Quat::IDENTITY,
+                translation
+            )));
+            assert_eq!(body_bits(&world, id), before);
+        }
     }
+    // A translation whose result overflows is refused too.
+    world
+        .rebase(&[id], Quat::IDENTITY, RVec3::new(Real::MAX, 0.0, 0.0))
+        .unwrap();
+    let before = body_bits(&world, id);
+    assert!(body_invalid(world.rebase(
+        &[id],
+        Quat::IDENTITY,
+        RVec3::new(Real::MAX, 0.0, 0.0)
+    )));
+    assert_eq!(body_bits(&world, id), before);
 }
 
 #[test]

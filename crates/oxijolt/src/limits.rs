@@ -614,15 +614,8 @@ pub(crate) fn is_in_frame(position: RVec3) -> bool {
         .all(|c| c.abs() <= MAX_POSITION)
 }
 
-/// Whether every component of `displacement` is at most `2 * MAX_POSITION` in absolute value:
-/// the largest move between two positions in the frame.
-pub(crate) fn is_frame_displacement(displacement: RVec3) -> bool {
-    [displacement.x, displacement.y, displacement.z]
-        .iter()
-        .all(|c| c.abs() <= 2.0 * MAX_POSITION)
-}
-
-/// [`is_frame_displacement`] for an `f32` vector.
+/// Whether every component of `span` is at most `2 * MAX_POSITION` in absolute value: the
+/// largest move between two positions in the frame.
 pub(crate) fn is_frame_span(span: Vec3) -> bool {
     [span.x, span.y, span.z]
         .iter()

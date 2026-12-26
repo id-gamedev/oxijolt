@@ -211,7 +211,7 @@ check it at its boundary.
 | `PhysicsWorld::step` delta time | `MIN_DELTA_TIME..=MAX_DELTA_TIME` | `step_rejects_delta_time_above_the_bound`, `step_rejects_delta_time_below_the_bound` |
 | `PhysicsWorld::step_with_collision_steps` collision count | `1..=MAX_COLLISION_STEPS` ([limits](limits.md#collision-steps)) | `collision_step_counts_outside_the_bound_are_refused`, `a_saturated_update_at_max_collision_steps_fits_jolts_job_pool` |
 | `PhysicsWorld::step_with_collision_steps` collision step length | `delta_time / collision_steps >= MIN_DELTA_TIME`, and the total as for `step` | `collision_steps_shorter_than_min_delta_time_are_refused`, `bad_total_delta_times_are_refused_for_every_count` |
-| `PhysicsWorld::rebase` translation | `2 *` `MAX_POSITION` per axis; results finite | `rebase_translation_is_bounded_by_twice_the_frame` |
+| `PhysicsWorld::rebase` translation | finite, any length; results finite | `rebase_translation_needs_only_be_finite` |
 | `BodySettings::position` | `MAX_POSITION` | `body_settings_are_bounded` |
 | `BodySettings::linear_velocity`, `angular_velocity` | `MAX_LINEAR_VELOCITY`, `MAX_ANGULAR_VELOCITY` | `body_settings_are_bounded`, `creation_velocities_agree_with_jolts_length_in_many_directions` |
 | `BodySettings::restitution`, `BodyMut::set_restitution` | `0..=1` | `body_settings_are_bounded`; `body_properties_bounds.rs`: `setters_accept_their_range_and_refuse_beyond` |
