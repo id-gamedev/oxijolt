@@ -10,6 +10,8 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
   maxima (Jolt `mMaxLinearVelocity`, `mMaxAngularVelocity`), up to the new
   `limits::MAX_BODY_LINEAR_VELOCITY` (10 000 m/s) and `limits::MAX_BODY_ANGULAR_VELOCITY`
   (1 000 rad/s). A body's initial velocity is checked against its own maxima.
+- `VehicleMut::clear_gravity` ends a vehicle's gravity override (Jolt
+  `VehicleConstraint::ResetGravityOverride`).
 
 ### Changed
 

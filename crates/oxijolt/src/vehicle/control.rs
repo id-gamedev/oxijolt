@@ -147,8 +147,8 @@ impl<K: VehicleKind> VehicleMut<'_, K> {
     /// the caller added. The opposite of `gravity` also becomes the world up of the pitch and
     /// roll limit; a zero `gravity` keeps the last world up, which a restore does not undo (see
     /// [`WorldState`](crate::WorldState)).
-    /// The override stays until it is set again; there is no reset, because Jolt's reset writes
-    /// gravity factor 1 to the chassis. For radial gravity, set it every tick.
+    /// The override stays until it is set again or cleared with
+    /// [`clear_gravity`](Self::clear_gravity). For radial gravity, set it every tick.
     /// Not part of [`WorldState`](crate::WorldState):
     /// [`PhysicsWorld::restore_state`](crate::PhysicsWorld::restore_state) does not undo it.
     pub fn set_gravity(&mut self, gravity: Vec3) -> Result<(), VehicleError> {
@@ -160,6 +160,27 @@ impl<K: VehicleKind> VehicleMut<'_, K> {
         // `gravity` is a live local.
         unsafe { JPH_VehicleConstraint_OverrideGravity(self.ptr(), &gravity) };
         Ok(())
+    }
+
+    /// Ends the gravity override of [`set_gravity`](Self::set_gravity): the vehicle uses the
+    /// world's gravity again (Jolt `VehicleConstraint::ResetGravityOverride`). Does nothing
+    /// without an override.
+    ///
+    /// The override kept the chassis' gravity factor at 0, and Jolt's reset writes 1 into it;
+    /// set the factor the chassis should have afterwards with
+    /// [`BodyMut::set_gravity_factor`](crate::BodyMut::set_gravity_factor). The world up of the
+    /// pitch and roll limit stays the override's until the next step reads the world's
+    /// gravity. Not part of [`WorldState`](crate::WorldState):
+    /// [`PhysicsWorld::restore_state`](crate::PhysicsWorld::restore_state) does not undo it.
+    pub fn clear_gravity(&mut self) {
+        // SAFETY: the world is borrowed mutably through this view and owns the constraint and
+        // its chassis body, a live dynamic body whose motion properties the reset writes; no
+        // step runs and this thread holds no body lock.
+        unsafe {
+            if JPH_VehicleConstraint_IsGravityOverridden(self.ptr()) {
+                JPH_VehicleConstraint_ResetGravityOverride(self.ptr());
+            }
+        }
     }
 
     /// Sets the largest pitch and roll angle, radians in `[0, π]`; π turns the limit off. See

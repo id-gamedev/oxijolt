@@ -368,6 +368,38 @@ fn gravity_override_replaces_world_gravity() {
 }
 
 #[test]
+fn clearing_the_gravity_override_brings_back_world_gravity() {
+    let (mut world, layers) = car_world(Vec3::new(0.0, -5.0, 0.0), 1);
+    let body =
+        chassis_settings(&layers, RVec3::new(0.0, 50.0, 0.0), Quat::IDENTITY).gravity_factor(1.0);
+    let (chassis, car) = add_car_with(&mut world, &body, VehicleCollisionTester::ray(layers.probe));
+    world
+        .vehicle_mut(car)
+        .unwrap()
+        .set_gravity(GRAVITY)
+        .unwrap();
+    step(&mut world, 5);
+    world.vehicle_mut(car).unwrap().clear_gravity();
+    assert_eq!(world.vehicle(car).unwrap().gravity(), None);
+    // Jolt's reset writes gravity factor 1 into the chassis.
+    assert_eq!(world.body(chassis).unwrap().gravity_factor(), Some(1.0));
+    world
+        .body_mut(chassis)
+        .unwrap()
+        .set_gravity_factor(0.5)
+        .unwrap();
+    let before = world.body(chassis).unwrap().linear_velocity().y;
+    step(&mut world, 10);
+    let gained = before - world.body(chassis).unwrap().linear_velocity().y;
+    // Half of the world's 5 m/s² for 10 steps, less a little damping of the speed it had.
+    let expected = 0.5 * 5.0 * 10.0 * DT;
+    assert!(
+        (gained - expected).abs() < 0.05 * expected,
+        "gained {gained} m/s, expected about {expected}"
+    );
+}
+
+#[test]
 fn gravity_is_bounded_by_max_acceleration() {
     let (mut world, layers) = car_world(Vec3::ZERO, 1);
     let ground = add_ground(&mut world, &layers, false);
