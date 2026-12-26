@@ -145,7 +145,7 @@ impl BodyRef<'_> {
             }
         })
         .flatten()?;
-        (inverse_mass != 0.0).then(|| 1.0 / inverse_mass)
+        (inverse_mass != 0.0).then_some(1.0 / inverse_mass)
     }
 
     /// The inverse inertia tensor about the centre of mass in world coordinates, in kg⁻¹·m⁻²
