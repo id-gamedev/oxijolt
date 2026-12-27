@@ -144,19 +144,26 @@ impl CharacterRef<'_> {
     /// [`set_shape`](CharacterMut::set_shape), in Jolt's order (sorted, which is
     /// deterministic while [`max_hits_exceeded`](Self::max_hits_exceeded) is false).
     pub fn active_contacts(&self) -> Vec<CharacterContact> {
+        let mut contacts = Vec::new();
+        self.active_contacts_into(&mut contacts);
+        contacts
+    }
+
+    /// Like [`active_contacts`](Self::active_contacts), into `out`, which is cleared first;
+    /// reusing it avoids allocating a new list on every call.
+    pub fn active_contacts_into(&self, out: &mut Vec<CharacterContact>) {
+        out.clear();
         // SAFETY: as in `position`.
         let count = unsafe { JPH_CharacterVirtual_GetNumActiveContacts(self.ptr()) };
-        (0..count)
-            .map(|index| {
-                // SAFETY: an all-zero `JPH_CharacterContact` is valid: integers, floats,
-                // `false`, null pointers and `JPH_MotionType_Static` (0).
-                let mut contact: JPH_CharacterContact = unsafe { std::mem::zeroed() };
-                // SAFETY: as in `position`; `index < count`, so joltc's `at` stays in range, and
-                // `contact` is a live local that joltc overwrites.
-                unsafe { JPH_CharacterVirtual_GetActiveContact(self.ptr(), index, &mut contact) };
-                CharacterContact::from_jph(&contact, self.world.tag)
-            })
-            .collect()
+        out.extend((0..count).map(|index| {
+            // SAFETY: an all-zero `JPH_CharacterContact` is valid: integers, floats, `false`,
+            // null pointers and `JPH_MotionType_Static` (0).
+            let mut contact: JPH_CharacterContact = unsafe { std::mem::zeroed() };
+            // SAFETY: as in `position`; `index < count`, so joltc's `at` stays in range, and
+            // `contact` is a live local that joltc overwrites.
+            unsafe { JPH_CharacterVirtual_GetActiveContact(self.ptr(), index, &mut contact) };
+            CharacterContact::from_jph(&contact, self.world.tag)
+        }));
     }
 
     /// The compound child `contact` touched, with its user data (a collision group); `None` for

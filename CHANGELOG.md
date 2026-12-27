@@ -6,6 +6,8 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
 
 ### Added
 
+- `CharacterRef::active_contacts_into` reads a character's contacts into a caller's buffer, which
+  it clears first, so a game that reads them every frame reuses one allocation.
 - `BodySettings::collide_kinematic_vs_non_dynamic`, `BodyRef::collide_kinematic_vs_non_dynamic` and
   `BodyMut::set_collide_kinematic_vs_non_dynamic` expose Jolt's `mCollideKinematicVsNonDynamic`:
   a kinematic body makes contacts with static and kinematic bodies, which reach contact listeners

@@ -337,6 +337,36 @@ fn a_character_lands_on_a_floor_and_reports_it() {
     assert!(!character.max_hits_exceeded());
 }
 
+#[test]
+fn active_contacts_into_clears_and_reuses_the_buffer() {
+    let (mut world, _) = world_with_floor();
+    let shape = capsule();
+    let id = world
+        .create_character(&settings(&shape), RVec3::new(0.0, 0.3, 0.0), Quat::IDENTITY)
+        .unwrap();
+    let mut out = Vec::new();
+    world.character(id).unwrap().active_contacts_into(&mut out);
+    assert!(out.is_empty());
+    for _ in 0..30 {
+        let v = world.character(id).unwrap().linear_velocity();
+        let fed = Vec3::new(v.x, v.y + GRAVITY.y * DT, v.z);
+        update(&mut world, id, fed, UP, &QueryFilter::new());
+    }
+    let character = world.character(id).unwrap();
+    let contacts = character.active_contacts();
+    assert!(!contacts.is_empty());
+
+    // Stale entries are cleared, and the buffer keeps its allocation.
+    out.extend_from_slice(&contacts);
+    out.extend_from_slice(&contacts);
+    character.active_contacts_into(&mut out);
+    assert_eq!(out, contacts);
+    let (capacity, pointer) = (out.capacity(), out.as_ptr());
+    character.active_contacts_into(&mut out);
+    assert_eq!(out, contacts);
+    assert_eq!((out.capacity(), out.as_ptr()), (capacity, pointer));
+}
+
 /// A chunk compound at the origin with a structure box out of the way (user data 2) and a
 /// feature cylinder on the path along +x (user data 3), on flat terrain.
 struct ChunkScene {
