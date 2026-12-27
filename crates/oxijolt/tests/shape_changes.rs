@@ -518,6 +518,137 @@ fn set_shape_refuses_a_shape_that_breaks_a_constraints_lever_arm_check() {
     body.set_shape(&half, None, Activation::Activate).unwrap();
 }
 
+/// Whether `result` is the refusal of a constraint's lever-arm check.
+fn lever_refused(result: Result<(), BodyError>) -> bool {
+    matches!(result, Err(BodyError::InvalidValue(rule)) if rule.contains("lever-arm"))
+}
+
+/// A sphere of radius `radius` whose centre lies `offset` along x from the body origin.
+fn offset_sphere(radius: f32, offset: f32) -> Shape {
+    let ball = Shape::new_sphere(radius).unwrap();
+    Shape::new_compound(&[CompoundChild {
+        shape: &ball,
+        position: Vec3::new(offset, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        user_data: 0,
+    }])
+    .unwrap()
+}
+
+#[test]
+fn moving_the_centre_of_mass_alone_can_break_a_constraints_lever_arm_check() {
+    // A sphere of radius 0.1 m held 1.3 m from its centre has the ratio 5 · 1.3² / 0.01 = 845.
+    // The same sphere 0.3 m further from the point has 1280, above
+    // limits::MAX_LEVER_ARM_RATIO, though its mass and inertia about the centre are the same;
+    // 0.3 m nearer, it has 500.
+    let mut world = world(Vec3::ZERO, 1);
+    let anchor = world
+        .create_body(
+            &Shape::new_sphere(0.1).unwrap(),
+            &BodySettings::new_static().position(RVec3::new(-3.0, 0.0, 0.0)),
+        )
+        .unwrap();
+    let ball = world
+        .create_body(&offset_sphere(0.1, 0.0), &BodySettings::new_dynamic())
+        .unwrap();
+    let point = PointConstraintSettings::new(RVec3::new(-1.3, 0.0, 0.0));
+    world.create_constraint(anchor, ball, &point).unwrap();
+    let mut body = world.body_mut(ball).unwrap();
+    let away = offset_sphere(0.1, 0.3);
+    assert!(lever_refused(body.check_shape(&away, None)));
+    assert!(lever_refused(body.set_shape(
+        &away,
+        None,
+        Activation::Activate
+    )));
+    assert_eq!(body.center_of_mass_position(), RVec3::ZERO);
+    let near = offset_sphere(0.1, -0.3);
+    assert_eq!(body.check_shape(&near, None), Ok(()));
+    body.set_shape(&near, None, Activation::Activate).unwrap();
+}
+
+#[test]
+fn a_constrained_body_with_locked_axes_changes_shape_and_keeps_to_its_plane() {
+    // A 2D pendulum: a cube in the XY plane on a hinge about z, with a velocity motor whose
+    // default spring does not fit the locked body but is unused out of position mode.
+    let mut world = world(GRAVITY, 1);
+    let anchor = world
+        .create_body(
+            &Shape::new_box(Vec3::new(0.5, 0.5, 0.5)).unwrap(),
+            &BodySettings::new_static().position(RVec3::new(0.0, 3.0, 0.0)),
+        )
+        .unwrap();
+    let bob = add_locked_cube(&mut world, RVec3::new(1.5, 3.0, 0.0), AllowedDofs::PLANE_2D);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let hinge = world
+        .create_constraint(
+            anchor,
+            bob,
+            &HingeConstraintSettings::new(RVec3::new(0.75, 3.0, 0.0), z, Vec3::new(1.0, 0.0, 0.0)),
+        )
+        .unwrap();
+    let mut joint = world.constraint_mut(hinge).unwrap();
+    joint.set_motor_state(MotorState::Velocity).unwrap();
+    joint.set_target_angular_velocity(-1.0).unwrap();
+    step(&mut world, 10);
+    // A larger box: the check bounds the locked body by its whole inverse inertia trace.
+    let mut body = world.body_mut(bob).unwrap();
+    let larger = Shape::new_box(Vec3::new(0.6, 0.4, 0.5)).unwrap();
+    assert_eq!(body.check_shape(&larger, None), Ok(()));
+    body.set_shape(&larger, None, Activation::Activate).unwrap();
+    assert_eq!(body.allowed_dofs(), AllowedDofs::PLANE_2D);
+    // A thin rod, whose inverse inertia about its axis makes the trace about 7500 / m, is
+    // refused: 0.75² of that is above limits::MAX_LEVER_ARM_RATIO.
+    let rod = Shape::new_box(Vec3::new(0.5, 0.02, 0.02)).unwrap();
+    assert!(lever_refused(body.set_shape(
+        &rod,
+        None,
+        Activation::Activate
+    )));
+    for _ in 0..60 {
+        step(&mut world, 1);
+        let body = world.body(bob).unwrap();
+        let (p, q) = (body.position(), body.rotation());
+        assert_eq!(p.z, 0.0);
+        assert_eq!((q.x, q.y), (0.0, 0.0));
+        // The point stays 0.75 m from the bob's origin.
+        let arm = distance(p, RVec3::new(0.75, 3.0, 0.0));
+        assert!((arm - 0.75).abs() < 0.02, "{arm}");
+    }
+}
+
+#[test]
+fn set_shape_with_mass_and_inertia_checks_a_constrained_bodys_lever_arms() {
+    // The ball is held 1 m from its centre. With 1 kg and three equal moments `i`, the ratio
+    // there is 2 / i: 2000, above limits::MAX_LEVER_ARM_RATIO, for i = 1e-3 kg·m², and 20 for
+    // i = 0.1 kg·m².
+    let mut world = world(Vec3::ZERO, 1);
+    let (ball, _) = ball_on_a_point(&mut world);
+    let shape = Shape::new_sphere(0.8).unwrap();
+    let mut body = world.body_mut(ball).unwrap();
+    let small = Inertia::Principal(Vec3::new(1.0e-3, 1.0e-3, 1.0e-3));
+    assert!(lever_refused(
+        body.check_shape_with_mass_and_inertia(&shape, 1.0, small)
+    ));
+    let inverse = body.inverse_inertia();
+    assert!(lever_refused(body.set_shape_with_mass_and_inertia(
+        &shape,
+        1.0,
+        small,
+        Activation::Activate
+    )));
+    assert_eq!(body.inverse_inertia(), inverse);
+    let provided = Inertia::Principal(Vec3::new(0.1, 0.1, 0.1));
+    assert_eq!(
+        body.check_shape_with_mass_and_inertia(&shape, 1.0, provided),
+        Ok(())
+    );
+    body.set_shape_with_mass_and_inertia(&shape, 1.0, provided, Activation::Activate)
+        .unwrap();
+    let inverse = body.inverse_inertia().unwrap();
+    assert_eq!([inverse[0][0], inverse[1][1], inverse[2][2]], [10.0; 3]);
+}
+
 #[test]
 fn a_constrained_dynamic_body_keeps_hanging_from_its_point_after_a_shape_change() {
     let mut world = world(GRAVITY, 1);
