@@ -1,3 +1,4 @@
+use super::wheel::WheelBase;
 use super::*;
 use crate::world::ensure_initialized;
 use crate::{limits, ObjectLayer, SpringSettings};
@@ -724,4 +725,114 @@ fn collision_testers_are_validated() {
     assert_eq!(no_travel.validate(LAYERS), Ok(()));
     no_travel.collision_tester = cylinder;
     assert_rejected(no_travel);
+}
+
+/// Every value of `wheel` that `scaled` multiplies, in a fixed order.
+fn wheel_lengths(wheel: &WheelBase) -> Vec<f32> {
+    let mut lengths: Vec<f32> = <[f32; 3]>::from(wheel.position).to_vec();
+    if let Some(point) = wheel.suspension_force_point {
+        lengths.extend(<[f32; 3]>::from(point));
+    }
+    lengths.extend([
+        wheel.suspension_min_length,
+        wheel.suspension_max_length,
+        wheel.suspension_preload_length,
+        wheel.radius,
+        wheel.width,
+    ]);
+    lengths
+}
+
+/// `wheel` with every length zeroed, to compare what `scaled` keeps.
+fn without_lengths(wheel: &WheelBase) -> WheelBase {
+    WheelBase {
+        position: Vec3::ZERO,
+        suspension_force_point: wheel.suspension_force_point.map(|_| Vec3::ZERO),
+        suspension_min_length: 0.0,
+        suspension_max_length: 0.0,
+        suspension_preload_length: 0.0,
+        radius: 0.0,
+        width: 0.0,
+        ..wheel.clone()
+    }
+}
+
+#[test]
+fn scaling_multiplies_every_length_and_keeps_the_rest() {
+    let wheel = WheelSettings::new(Vec3::new(0.9, -0.1, 1.4))
+        .suspension_force_point(Some(Vec3::new(0.8, 0.2, 1.3)))
+        .suspension_min_length(0.25)
+        .suspension_max_length(0.55)
+        .suspension_preload_length(0.05)
+        .radius(0.35)
+        .width(0.2)
+        .suspension_spring(SpringSettings::StiffnessAndDamping {
+            stiffness: 30_000.0,
+            damping: 900.0,
+        });
+    let settings = WheeledVehicleSettings::new(
+        vec![wheel.clone(), wheel.suspension_force_point(None)],
+        vec![VehicleDifferentialSettings::new(Some(0), Some(1))],
+        VehicleCollisionTester::cast_sphere(ObjectLayer::new(1), 0.3),
+    )
+    .anti_roll_bars(vec![VehicleAntiRollBar::new(0, 1).stiffness(4000.0)]);
+
+    for scale in [0.5, 1.0, 2.5] {
+        let scaled = settings.scaled(scale).unwrap();
+        for (ours, original) in scaled.wheels.iter().zip(&settings.wheels) {
+            let expected: Vec<f32> = wheel_lengths(&original.base)
+                .iter()
+                .map(|length| length * scale)
+                .collect();
+            assert_eq!(wheel_lengths(&ours.base), expected);
+            assert_eq!(without_lengths(&ours.base), without_lengths(&original.base));
+            let unscaled_base = WheelSettings {
+                base: original.base.clone(),
+                ..ours.clone()
+            };
+            assert_eq!(&unscaled_base, original);
+        }
+        assert_eq!(
+            scaled.collision_tester,
+            VehicleCollisionTester::cast_sphere(ObjectLayer::new(1), 0.3 * scale)
+        );
+        let unscaled = WheeledVehicleSettings {
+            wheels: settings.wheels.clone(),
+            collision_tester: settings.collision_tester,
+            ..scaled.clone()
+        };
+        assert_eq!(unscaled, settings);
+        assert_eq!(scaled.validate(LAYERS), Ok(()));
+    }
+}
+
+#[test]
+fn ray_and_cylinder_testers_have_no_length_to_scale() {
+    for tester in [
+        VehicleCollisionTester::ray(ObjectLayer::new(1)),
+        VehicleCollisionTester::cast_cylinder(ObjectLayer::new(1)),
+    ] {
+        let settings = WheeledVehicleSettings {
+            collision_tester: tester,
+            ..car()
+        };
+        assert_eq!(settings.scaled(3.0).unwrap().collision_tester, tester);
+    }
+}
+
+#[test]
+fn scales_must_be_finite_and_positive() {
+    for scale in [0.0, -0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(
+            matches!(car().scaled(scale), Err(VehicleError::InvalidValue(_))),
+            "{scale}"
+        );
+    }
+}
+
+#[test]
+fn scaled_lengths_are_validated_at_creation() {
+    // A scale that takes a wheel past the extent bound gives settings the creators refuse.
+    let scaled = car().scaled(limits::MAX_SHAPE_EXTENT).unwrap();
+    assert_rejected(scaled);
 }

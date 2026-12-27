@@ -134,6 +134,19 @@ impl WheelBase {
         Ok(())
     }
 
+    /// Multiplies every length by `scale`: the attachment point, the suspension force point,
+    /// the suspension lengths, the radius and the width. Directions and the spring stay.
+    pub(super) fn scale(&mut self, scale: f32) {
+        let times = |v: Vec3| Vec3::new(v.x * scale, v.y * scale, v.z * scale);
+        self.suspension_force_point = self.suspension_force_point.map(times);
+        self.position = times(self.position);
+        self.suspension_min_length *= scale;
+        self.suspension_max_length *= scale;
+        self.suspension_preload_length *= scale;
+        self.radius *= scale;
+        self.width *= scale;
+    }
+
     /// Writes these validated values into joltc wheel settings of any kind.
     ///
     /// # Safety

@@ -124,6 +124,17 @@ impl MotorcycleSettings {
         self
     }
 
+    /// These settings for a chassis scaled uniformly by `scale`: the wheels and the tester scale
+    /// as [`WheeledVehicleSettings::scaled`] says; the lean controller stays as it is.
+    ///
+    /// Fails with [`VehicleError::InvalidValue`] for a scale that is not finite and positive.
+    pub fn scaled(&self, scale: f32) -> Result<Self, VehicleError> {
+        Ok(Self {
+            vehicle: self.vehicle.scaled(scale)?,
+            ..self.clone()
+        })
+    }
+
     /// Checks the vehicle settings and the motorcycle's own rules. The lean spring's bound
     /// depends on the chassis and is checked when the motorcycle is created.
     pub(crate) fn validate(&self, object_layer_count: u32) -> Result<(), VehicleError> {

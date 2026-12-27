@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use oxijolt_sys::*;
 
-use crate::math::{is_finite_non_negative, is_unit};
+use crate::math::{is_finite_non_negative, is_finite_positive, is_unit};
 use crate::owned::{JoltObject, Owned};
 use crate::{PhysicsWorld, Vec3, VehicleError, VehicleType};
 
@@ -124,6 +124,35 @@ impl WheeledVehicleSettings {
     pub fn differential_limited_slip_ratio(mut self, value: f32) -> Self {
         self.differential_limited_slip_ratio = value;
         self
+    }
+
+    /// These settings for a chassis scaled uniformly by `scale`, finite and positive: every
+    /// length of a wheel (its attachment point, suspension force point, suspension lengths,
+    /// radius and width) and the radius of a
+    /// [`CastSphere`](VehicleCollisionTester::CastSphere) tester are multiplied by `scale`.
+    ///
+    /// Only the geometry scales. Directions, angles, masses and inertias, torques, springs and
+    /// damping, friction curves, ratios and anti-roll bar stiffnesses stay as they are, so the
+    /// same engine turns wheels of twice the radius with half the force at the ground, and a
+    /// stiffness-mode suspension spring carries a heavier chassis with more sag (a
+    /// frequency-mode spring scales with the chassis mass). Scale those to taste with the
+    /// setters.
+    ///
+    /// The scaled values are validated when the vehicle is created, as any settings are: a
+    /// scale that takes a length past [`limits::MAX_SHAPE_EXTENT`](crate::limits::MAX_SHAPE_EXTENT)
+    /// is refused there.
+    ///
+    /// Fails with [`VehicleError::InvalidValue`] for a scale that is not finite and positive.
+    /// A mirroring (negative) scale would swap the vehicle's left and right sides, and a
+    /// non-uniform one has no wheel radius: Jolt's wheels are round.
+    pub fn scaled(&self, scale: f32) -> Result<Self, VehicleError> {
+        check_scale(scale)?;
+        let mut scaled = self.clone();
+        for wheel in &mut scaled.wheels {
+            wheel.base.scale(scale);
+        }
+        scaled.collision_tester = scaled.collision_tester.scaled(scale);
+        Ok(scaled)
     }
 
     /// Checks every value Jolt asserts on or divides by, so none of Jolt's assertions can fire
@@ -363,6 +392,16 @@ impl VehicleFrame {
         }
         Ok(())
     }
+}
+
+/// Fails unless `scale`, a uniform scale of a vehicle's geometry, is finite and positive.
+fn check_scale(scale: f32) -> Result<(), VehicleError> {
+    if !is_finite_positive(scale) {
+        return Err(VehicleError::InvalidValue(
+            "vehicle scale must be finite and positive",
+        ));
+    }
+    Ok(())
 }
 
 /// Checks that a vehicle with `count` wheels can be built: at least one wheel, and indices that

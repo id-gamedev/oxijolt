@@ -6,6 +6,12 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
 
 ### Added
 
+- `WheeledVehicleSettings::scaled`, `MotorcycleSettings::scaled` and `TrackedVehicleSettings::scaled`
+  return the settings of a vehicle whose chassis is scaled uniformly: every wheel length (attachment
+  point, suspension force point, suspension lengths, radius, width) and a sphere tester's radius are
+  multiplied by the scale, which must be finite and positive (`VehicleError::InvalidValue`
+  otherwise). Masses, inertias, torques, springs, friction and ratios stay; the vehicle creators
+  validate the result as any settings.
 - `BodySettings::max_linear_velocity` and `max_angular_velocity` set a body's own velocity
   maxima (Jolt `mMaxLinearVelocity`, `mMaxAngularVelocity`), up to the new
   `limits::MAX_BODY_LINEAR_VELOCITY` (10 000 m/s) and `limits::MAX_BODY_ANGULAR_VELOCITY`

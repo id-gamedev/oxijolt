@@ -289,3 +289,23 @@ fn lean_spring_rule_boundary() {
     assert!(!limits::is_lean_spring(5000.0, 1000.0, 430.0));
     assert!(!limits::is_lean_spring(f32::MAX, 0.0, 1.0));
 }
+
+#[test]
+fn scaling_a_motorcycle_scales_its_wheels_and_keeps_the_lean_controller() {
+    let settings = MotorcycleSettings::new(bike())
+        .max_lean_angle(0.6)
+        .lean_spring_constant(4000.0);
+    let scale = 2.0;
+    let scaled = settings.scaled(scale).unwrap();
+    assert_eq!(scaled.vehicle, settings.vehicle.scaled(scale).unwrap());
+    let unscaled = MotorcycleSettings {
+        vehicle: settings.vehicle.clone(),
+        ..scaled.clone()
+    };
+    assert_eq!(unscaled, settings);
+    assert_eq!(scaled.validate(LAYERS), Ok(()));
+    assert!(matches!(
+        settings.scaled(-1.0),
+        Err(VehicleError::InvalidValue(_))
+    ));
+}

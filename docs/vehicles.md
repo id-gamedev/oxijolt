@@ -228,6 +228,13 @@ setters carry the drivetrain over, read before the rebuild:
 | Engine speed | all | `engine_rpm` | `set_engine_rpm`, within the engine's rpm range |
 | Gear and clutch | all | `current_gear`, `clutch_friction` | `set_gear(gear, clutch)`, a gear the transmission has, clutch in `[0, 1]` |
 
+A chassis that changes size is such a change. `scaled(s)` on any of the three settings types
+returns the settings for a chassis scaled uniformly by `s`, finite and positive: wheel attachment
+points, suspension force points, suspension lengths, radii, widths and a sphere tester's radius are
+multiplied by `s`; masses, inertias, torques, springs, friction and ratios stay, so tune those
+for the bigger or smaller vehicle as needed. Scale the chassis shape with `Shape::new_scaled` by the
+same factor.
+
 A tank's wheels turn with their tracks. The rebuilt vehicle still differs from one that was never
 rebuilt: Jolt's next step reads the tire impulses of the last step, which start at 0. In
 `a_rebuilt_car_takes_back_its_wheel_engine_and_transmission_state` a car at 30 % throttle came out

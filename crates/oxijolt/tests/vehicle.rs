@@ -134,6 +134,43 @@ fn wheel_contacts_match_the_ground_geometry() {
 }
 
 #[test]
+fn a_scaled_car_touches_the_ground_where_its_scaled_wheels_reach() {
+    const SCALE: f32 = 2.5;
+    for tester in 0..3 {
+        let (mut world, layers) = car_world(Vec3::ZERO, 1);
+        add_ground(&mut world, &layers, false);
+        // The unscaled car's attachment points 0.75 above the ground, scaled with the car.
+        let origin_height = SCALE * (WHEEL_RADIUS + 0.4 - WHEEL_POSITIONS[0].y);
+        let chassis = world
+            .create_body(
+                &Shape::new_scaled(&chassis_shape(), Vec3::new(SCALE, SCALE, SCALE)).unwrap(),
+                &chassis_settings(
+                    &layers,
+                    RVec3::new(0.0, origin_height as Real, 0.0),
+                    Quat::IDENTITY,
+                ),
+            )
+            .unwrap();
+        let settings = car_settings(testers(&layers)[tester])
+            .scaled(SCALE)
+            .unwrap();
+        let car = world.create_wheeled_vehicle(chassis, &settings).unwrap();
+        assert!(world.step(DT).unwrap().is_complete());
+        for (index, wheel) in world.vehicle(car).unwrap().wheels().into_iter().enumerate() {
+            // The attachment point is SCALE * 0.75 above the ground and the wheel radius
+            // SCALE * 0.35, which leaves SCALE * 0.4 of suspension.
+            let expected = SCALE * 0.4;
+            assert!(wheel.contact.is_some(), "tester {tester}: wheel {index}");
+            assert!(
+                (wheel.suspension_length - expected).abs() < 1e-3,
+                "tester {tester}: wheel {index} length {} expected {expected}",
+                wheel.suspension_length
+            );
+        }
+    }
+}
+
+#[test]
 fn start_overlap_reports_a_hard_point_without_depth() {
     // A heightfield is a surface, not a solid, so a wheel under it is not inside anything; the
     // start overlap is shown on the box floor.
