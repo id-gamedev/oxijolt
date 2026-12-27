@@ -8,9 +8,11 @@ use super::Shape;
 
 impl Shape {
     /// Whether every leaf of this shape that Jolt allows only on static bodies
-    /// (`Shape::MustBeStatic`) is a mesh. Then a kinematic body may use the shape: it never
-    /// collides with static or kinematic bodies, so Jolt never pairs a mesh with a mesh or a
-    /// heightfield. Heightfields and planes keep the shape static-only.
+    /// (`Shape::MustBeStatic`) is a mesh. Then a kinematic body may use the shape: it collides
+    /// with static or kinematic bodies only through a sensor or a body with
+    /// `mCollideKinematicVsNonDynamic`, neither of which takes a static-only shape, so Jolt never
+    /// pairs a mesh with a mesh or a heightfield. Heightfields and planes keep the shape
+    /// static-only.
     pub(crate) fn static_only_leaves_are_meshes(&self) -> bool {
         // SAFETY: `&self` keeps the shape alive for the call.
         unsafe { static_only_leaves_are_meshes_of(self.as_ptr()) }

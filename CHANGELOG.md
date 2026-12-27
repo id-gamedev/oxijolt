@@ -6,6 +6,12 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
 
 ### Added
 
+- `BodySettings::collide_kinematic_vs_non_dynamic`, `BodyRef::collide_kinematic_vs_non_dynamic` and
+  `BodyMut::set_collide_kinematic_vs_non_dynamic` expose Jolt's `mCollideKinematicVsNonDynamic`:
+  a kinematic body makes contacts with static and kinematic bodies, which reach contact listeners
+  and events without a collision response. A body with the switch on refuses shapes that only
+  static bodies may use (`BodyError::InvalidValue`), at creation, when the switch is turned on and
+  in `set_shape`, so Jolt never meets a mesh-against-mesh pair.
 - `WheeledVehicleSettings::scaled`, `MotorcycleSettings::scaled` and `TrackedVehicleSettings::scaled`
   return the settings of a vehicle whose chassis is scaled uniformly: every wheel length (attachment
   point, suspension force point, suspension lengths, radius, width) and a sphere tester's radius are

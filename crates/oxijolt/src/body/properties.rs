@@ -14,8 +14,8 @@ use super::load::require;
 use super::structure::NO_BOUNDS;
 use super::{
     check_object_layer, is_restitution, with_locked_body, with_read_locked_body, Activation,
-    BodyMut, BodyRef, MotionQuality, ANGULAR_DAMPING_RULE, LINEAR_DAMPING_RULE, RESTITUTION_RULE,
-    SENSOR_QUALITY_RULE, SENSOR_SHAPE_RULE,
+    BodyMut, BodyRef, MotionQuality, ANGULAR_DAMPING_RULE, KINEMATIC_VS_NON_DYNAMIC_SHAPE_RULE,
+    LINEAR_DAMPING_RULE, RESTITUTION_RULE, SENSOR_QUALITY_RULE, SENSOR_SHAPE_RULE,
 };
 use crate::collision_group::{same_group, NO_COLLISION_GROUP};
 use crate::limits::{self, is_friction, is_gravity_factor};
@@ -430,6 +430,50 @@ impl BodyMut<'_> {
         self.world.pending_cache_invalidations.insert(id.raw);
         self.wake_after_filter_change(activation);
         Ok(())
+    }
+
+    /// Turns on or off whether the body makes contacts between kinematic bodies and static or
+    /// kinematic ones (Jolt `Body::SetCollideKinematicVsNonDynamic`), as
+    /// [`BodySettings::collide_kinematic_vs_non_dynamic`] describes.
+    ///
+    /// Pairs follow the switch from the next step in which one of their bodies is awake: a
+    /// contact it no longer allows ends with [`ContactEvent::Removed`]. The switch changes no
+    /// collision response, since Jolt creates no contact constraint between two bodies that are
+    /// not dynamic, so it wakes nothing; wake a sleeping kinematic body with
+    /// [`activate`](Self::activate) to have it report at once. The same value changes nothing.
+    ///
+    /// Jolt does not save the switch, so a restore keeps the value set last; to roll back across
+    /// a change, set the old value back before the restore
+    /// ([docs/state.md#what-is-not-saved]).
+    ///
+    /// Fails, changing nothing, with [`BodyError::NotRigidBody`] for a soft body and, when
+    /// turning the switch on, with [`BodyError::InvalidValue`] for a body whose shape only static
+    /// bodies may use.
+    ///
+    /// [`BodySettings::collide_kinematic_vs_non_dynamic`]: crate::BodySettings::collide_kinematic_vs_non_dynamic
+    /// [`ContactEvent::Removed`]: crate::ContactEvent::Removed
+    /// [docs/state.md#what-is-not-saved]: https://github.com/pockerhead/oxijolt/blob/main/docs/state.md#what-is-not-saved
+    pub fn set_collide_kinematic_vs_non_dynamic(&mut self, value: bool) -> Result<(), BodyError> {
+        // Jolt asserts a rigid body.
+        self.reject_soft_body()?;
+        if self.collide_kinematic_vs_non_dynamic() == value {
+            return Ok(());
+        }
+        let id = self.inner.id;
+        with_locked_body(self.inner.body_lock_interface, id, |body| {
+            let body = body.as_ptr();
+            // SAFETY: `body` is locked for writing for the duration of the closure, which keeps
+            // its shape alive; no shape pointer leaves it. The body is rigid (checked above), as
+            // Jolt's setter asserts, and the setter only changes its flags atomically.
+            unsafe {
+                if value && JPH_Shape_MustBeStatic(JPH_Body_GetShape(body)) {
+                    return Err(BodyError::InvalidValue(KINEMATIC_VS_NON_DYNAMIC_SHAPE_RULE));
+                }
+                JPH_Body_SetCollideKinematicVsNonDynamic(body, value);
+            }
+            Ok(())
+        })
+        .unwrap_or_else(|| unreachable!("`&mut` keeps the body in the world"))
     }
 
     /// Checks what a body must satisfy to become a sensor: no [`MotionQuality::LinearCast`]

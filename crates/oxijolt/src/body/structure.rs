@@ -7,8 +7,8 @@ use super::access::check_box;
 use super::load::require;
 use super::{
     has_finite_inverse, mass_properties, with_locked_body, with_read_locked_body, Activation,
-    BodyMut, MassOverride, MotionType, INERTIA_RULE, KINEMATIC_MESH_MASS_RULE, MESH_DYNAMIC_RULE,
-    SENSOR_SHAPE_RULE, STATIC_SHAPE_RULE,
+    BodyMut, MassOverride, MotionType, INERTIA_RULE, KINEMATIC_MESH_MASS_RULE,
+    KINEMATIC_VS_NON_DYNAMIC_SHAPE_RULE, MESH_DYNAMIC_RULE, SENSOR_SHAPE_RULE, STATIC_SHAPE_RULE,
 };
 use crate::constraint::ReshapedMotion;
 use crate::limits::{check_provided_inertia, is_mass, is_vertex_inverse_mass, MASS_RULE};
@@ -23,6 +23,9 @@ pub(crate) struct ShapeUse {
     /// become kinematic or dynamic.
     pub(crate) can_move: bool,
     pub(crate) sensor: bool,
+    /// Whether the body pairs kinematic bodies with static and kinematic ones
+    /// (`mCollideKinematicVsNonDynamic`).
+    pub(crate) collide_kinematic_vs_non_dynamic: bool,
     /// The mass, and maybe the inertia, the body is given, or `None` for the shape's own.
     pub(crate) mass: Option<MassOverride>,
 }
@@ -30,15 +33,16 @@ pub(crate) struct ShapeUse {
 /// Checks that a body used as `using` describes may take `shape`, and returns the mass
 /// properties Jolt gives it when it has motion properties (Jolt itself checks none of this).
 ///
-/// A sensor may not use a shape that only static bodies may use (`Shape::MustBeStatic`). A body
+/// A sensor may not use a shape that only static bodies may use (`Shape::MustBeStatic`), and
+/// neither may a body with `mCollideKinematicVsNonDynamic`, whatever its motion type. A body
 /// that can move may use one only when every such leaf is a mesh, given a mass, and only when it
 /// is not dynamic. Jolt cannot collide meshes, heightfields and planes with each other
-/// ("Unsupported shape pair" in `CollisionDispatch`), and such pairs stay out of reach: only bodies that are not
-/// dynamic carry meshes, and Jolt pairs a kinematic body with a static or kinematic one only
-/// with `mCollideKinematicVsNonDynamic`, which this crate does not expose, or with a sensor
-/// (`Body::sFindCollidingPairsCanCollide`), which takes no static-only shape; query, character
-/// and ragdoll shapes refuse static-only shapes. Exposing that switch, or letting sensors take
-/// such shapes, must revisit this rule.
+/// ("Unsupported shape pair" in `CollisionDispatch`), and such pairs stay out of reach: only
+/// bodies that are not dynamic carry meshes, and Jolt pairs a kinematic body with a static or
+/// kinematic one only when one of the two has `mCollideKinematicVsNonDynamic` or is a sensor
+/// (`Body::sFindCollidingPairsCanCollide`); that body takes no static-only shape, so the pair has
+/// at most one. Query, character and ragdoll shapes refuse static-only shapes. Letting sensors or
+/// switched bodies take such shapes must revisit this rule.
 ///
 /// A body that can move also needs mass properties with finite inverses
 /// ([`has_finite_inverse`]), and a dynamic one a mass within `MIN_MASS..=MAX_MASS`.
@@ -48,6 +52,10 @@ pub(crate) fn check_shape_for(
 ) -> Result<Option<JPH_MassProperties>, BodyError> {
     let static_only = shape.must_be_static();
     require(!(using.sensor && static_only), SENSOR_SHAPE_RULE)?;
+    require(
+        !(using.collide_kinematic_vs_non_dynamic && static_only),
+        KINEMATIC_VS_NON_DYNAMIC_SHAPE_RULE,
+    )?;
     if !using.can_move {
         return Ok(None);
     }
@@ -69,6 +77,7 @@ struct ShapeChange {
     motion_type: MotionType,
     can_move: bool,
     sensor: bool,
+    collide_kinematic_vs_non_dynamic: bool,
     /// Whether a dynamic body holds forces or torques added since the last step.
     pending_load: bool,
     bounds: JPH_AABox,
@@ -235,8 +244,9 @@ impl BodyMut<'_> {
     /// - [`BodyError::OwnedByCharacter`], [`BodyError::UsedByVehicle`] or
     ///   [`BodyError::OwnedByRagdoll`] for a body that a character, vehicle or ragdoll holds;
     /// - [`BodyError::NotRigidBody`] for a soft body;
-    /// - [`BodyError::InvalidValue`] when the body's motion type, movement capability or sensor
-    ///   flag refuses the shape or mass, as [`PhysicsWorld::create_body`] would refuse them,
+    /// - [`BodyError::InvalidValue`] when the body's motion type, movement capability, sensor
+    ///   flag or [`collide_kinematic_vs_non_dynamic`](crate::BodyRef::collide_kinematic_vs_non_dynamic)
+    ///   switch refuses the shape or mass, as [`PhysicsWorld::create_body`] would refuse them,
     ///   when a dynamic body holds forces or torques added since the last step (call
     ///   [`reset_forces`](Self::reset_forces) first), or when the new mass properties of a
     ///   dynamic body fail the lever-arm or spring check of a constraint that uses it.
@@ -473,6 +483,7 @@ impl BodyMut<'_> {
                 motion_type: before.motion_type,
                 can_move: before.can_move,
                 sensor: before.sensor,
+                collide_kinematic_vs_non_dynamic: before.collide_kinematic_vs_non_dynamic,
                 mass,
             },
         )?;
@@ -548,6 +559,9 @@ impl BodyMut<'_> {
                     motion_type: MotionType::from_jph(JPH_Body_GetMotionType(body)),
                     can_move,
                     sensor: JPH_Body_IsSensor(body),
+                    collide_kinematic_vs_non_dynamic: JPH_Body_GetCollideKinematicVsNonDynamic(
+                        body,
+                    ),
                     pending_load: dynamic
                         && (Vec3::from_jph(force) != Vec3::ZERO
                             || Vec3::from_jph(torque) != Vec3::ZERO),

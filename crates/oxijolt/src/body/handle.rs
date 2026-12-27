@@ -212,6 +212,21 @@ impl BodyRef<'_> {
         .unwrap_or(false)
     }
 
+    /// Whether the body makes contacts between kinematic bodies and static or kinematic ones
+    /// ([`BodySettings::collide_kinematic_vs_non_dynamic`],
+    /// [`BodyMut::set_collide_kinematic_vs_non_dynamic`]); false for a soft body and for a body
+    /// that no longer exists.
+    ///
+    /// [`BodySettings::collide_kinematic_vs_non_dynamic`]: crate::BodySettings::collide_kinematic_vs_non_dynamic
+    pub fn collide_kinematic_vs_non_dynamic(&self) -> bool {
+        with_read_locked_body(self.body_lock_interface, self.id, |body| {
+            // SAFETY: `body` is locked for reading for the duration of the closure; the getter
+            // only reads its flags.
+            unsafe { JPH_Body_GetCollideKinematicVsNonDynamic(body.as_ptr()) }
+        })
+        .unwrap_or(false)
+    }
+
     /// Whether the body is a sensor ([`BodySettings::sensor`], [`BodyMut::set_is_sensor`]).
     ///
     /// [`BodySettings::sensor`]: crate::BodySettings::sensor

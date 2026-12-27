@@ -186,8 +186,8 @@ documentation asks for body friction. These setters change such configuration:
 - soft body: `set_vertex_inverse_mass` (a restore keeps the inverse masses set last) and
   `set_skinned_max_distance_multiplier`;
 - body: `set_friction`, `set_restitution`, `set_gravity_factor`, `set_linear_damping`,
-  `set_angular_damping`, `set_motion_quality`, `set_object_layer` and `set_collision_group` of
-  `BodyMut`;
+  `set_angular_damping`, `set_motion_quality`, `set_object_layer`, `set_collision_group` and
+  `set_collide_kinematic_vs_non_dynamic` of `BodyMut`;
 - character: `set_penetration_recovery_speed`, `set_mass`, `set_max_strength`,
   `set_max_slope_angle`, `set_supporting_volume`, `set_shape_offset`,
   `set_hit_reduction_cos_max_angle`, `set_enhanced_internal_edge_removal`, `set_max_num_hits`
