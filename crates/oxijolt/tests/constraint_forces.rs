@@ -380,7 +380,11 @@ fn motors_and_limits_read_the_load_they_hold() {
     ];
     for (what, settings, motor) in cases {
         let (mut world, cube, id) = rig(GRAVITY, arm, &settings);
-        world.constraint_mut(id).unwrap().set_motor_state(motor);
+        world
+            .constraint_mut(id)
+            .unwrap()
+            .set_motor_state(motor)
+            .unwrap();
         run(&mut world, DT, SETTLE);
         let expected = weight_moment(pin, world.body(cube).unwrap().position());
         let c = world.constraint(id).unwrap();
@@ -450,8 +454,8 @@ fn swing_twist_limits_and_motors_read_the_couple_they_hold() {
     let free = joint.twist_limits(-PI, PI).half_cone_angles(PI, PI);
     let (mut world, cube, id) = rig(Vec3::ZERO, CENTRE, &free);
     let mut joint = world.constraint_mut(id).unwrap();
-    joint.set_swing_motor_state(MotorState::Velocity);
-    joint.set_twist_motor_state(MotorState::Velocity);
+    joint.set_swing_motor_state(MotorState::Velocity).unwrap();
+    joint.set_twist_motor_state(MotorState::Velocity).unwrap();
     let torque = Vec3::new(1.0, 2.0, 3.0);
     run_loaded(&mut world, DT, SETTLE, cube, Vec3::ZERO, torque);
     let c = world.constraint(id).unwrap();
@@ -660,7 +664,7 @@ fn six_dof_reads_per_axis_parts_and_motors() {
         RotationY,
         RotationZ,
     ] {
-        motors.set_motor_state(axis, MotorState::Velocity);
+        motors.set_motor_state(axis, MotorState::Velocity).unwrap();
     }
     let force = Vec3::new(10.0, 20.0, 30.0);
     let torque = Vec3::new(1.0, 2.0, 3.0);
@@ -704,7 +708,8 @@ fn couplings_read_the_load_they_carry() {
         world
             .constraint_mut(hinge1)
             .unwrap()
-            .set_motor_state(MotorState::Velocity);
+            .set_motor_state(MotorState::Velocity)
+            .unwrap();
         let gear = GearConstraintSettings::new(Z, Z, ratio);
         let id = world.create_constraint(disc1, disc2, &gear).unwrap();
         run_loaded(&mut world, DT, SETTLE, disc2, Vec3::ZERO, Z);
@@ -726,7 +731,8 @@ fn couplings_read_the_load_they_carry() {
         world
             .constraint_mut(hinge)
             .unwrap()
-            .set_motor_state(MotorState::Velocity);
+            .set_motor_state(MotorState::Velocity)
+            .unwrap();
         world
             .create_constraint(anchor, rack, &SliderConstraintSettings::new(rack_at, X, Y))
             .unwrap();

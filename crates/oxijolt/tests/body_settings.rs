@@ -244,7 +244,7 @@ fn a_plane_2d_body_swings_on_a_hinge_in_its_plane() {
     assert!(world.constraint(hinge).unwrap().current_angle() < -0.1);
 
     let mut motor = world.constraint_mut(hinge).unwrap();
-    motor.set_motor_state(MotorState::Velocity);
+    motor.set_motor_state(MotorState::Velocity).unwrap();
     motor.set_target_angular_velocity(1.0).unwrap();
     step(&mut world, 60);
     let w = world.body(bob).unwrap().angular_velocity();
@@ -254,38 +254,47 @@ fn a_plane_2d_body_swings_on_a_hinge_in_its_plane() {
 #[test]
 fn rotation_springs_by_frequency_are_refused_when_every_dynamic_body_has_a_locked_rotation() {
     // Jolt's inverse effective mass about a rotation axis that every dynamic body has locked
-    // has no lower bound, so a frequency-mode spring on a rotation part has no bound either.
-    let (_, _, default_motor) = plane_2d_pendulum(MotorSettings::default());
-    assert!(
-        matches!(default_motor, Err(ConstraintError::InvalidValue(_))),
-        "{default_motor:?}"
-    );
-    let rigid = MotorSettings::default().spring(SpringSettings::FrequencyAndDamping {
-        frequency: 0.0,
-        damping: 0.0,
-    });
-    let (mut world, bob, hinge) = plane_2d_pendulum(rigid);
-    let hinge = hinge.unwrap();
+    // has no lower bound, so a frequency-mode spring on a rotation part has no bound either. A
+    // motor's spring acts only while the motor drives to a position, so it is checked then.
     let soft = SpringSettings::FrequencyAndDamping {
         frequency: 2.0,
         damping: 1.0,
     };
+    let (mut world, bob, hinge) = plane_2d_pendulum(MotorSettings::default());
+    let hinge = hinge.expect("a default motor spring is not checked while the motor is off");
     let mut constraint = world.constraint_mut(hinge).unwrap();
+    constraint.set_motor_state(MotorState::Velocity).unwrap();
     assert!(matches!(
-        constraint.set_motor_settings(MotorSettings::default().spring(soft)),
+        constraint.set_motor_state(MotorState::Position),
         Err(ConstraintError::InvalidValue(_))
     ));
+    assert_eq!(
+        world.constraint(hinge).unwrap().motor_state(),
+        MotorState::Velocity
+    );
+    let mut constraint = world.constraint_mut(hinge).unwrap();
     assert!(matches!(
         constraint.set_limits_spring(soft),
         Err(ConstraintError::InvalidValue(_))
     ));
     constraint.set_motor_settings(stiff_motor()).unwrap();
+    constraint.set_motor_state(MotorState::Position).unwrap();
+    // While the motor drives to a position, its spring is checked when it is replaced.
+    assert!(matches!(
+        constraint.set_motor_settings(MotorSettings::default().spring(soft)),
+        Err(ConstraintError::InvalidValue(_))
+    ));
+    constraint.set_motor_state(MotorState::Off).unwrap();
+    constraint
+        .set_motor_settings(MotorSettings::default().spring(soft))
+        .unwrap();
     constraint
         .set_limits_spring(SpringSettings::StiffnessAndDamping {
             stiffness: 100.0,
             damping: 1.0,
         })
         .unwrap();
+    step(&mut world, 5);
 
     // Translation parts keep the bound of the body's mass, which a locked axis does not change.
     let anchor = world
@@ -311,6 +320,42 @@ fn rotation_springs_by_frequency_are_refused_when_every_dynamic_body_has_a_locke
     );
     assert!(joined.is_ok(), "{joined:?}");
     step(&mut world, 10);
+}
+
+#[test]
+fn a_state_with_a_position_motor_does_not_restore_under_a_spring_that_does_not_fit() {
+    let soft = MotorSettings::default().spring(SpringSettings::FrequencyAndDamping {
+        frequency: 2.0,
+        damping: 1.0,
+    });
+    let (mut world, _, hinge) = plane_2d_pendulum(stiff_motor());
+    let hinge = hinge.unwrap();
+    let mut constraint = world.constraint_mut(hinge).unwrap();
+    constraint.set_motor_state(MotorState::Position).unwrap();
+    let driving = world.save_state();
+    let mut constraint = world.constraint_mut(hinge).unwrap();
+    constraint.set_motor_state(MotorState::Off).unwrap();
+    // Motor states are part of a world state and motor settings are not: restoring `driving`
+    // would run the soft spring in a position motor, so installing it ends those states.
+    let off = world.save_state();
+    world
+        .constraint_mut(hinge)
+        .unwrap()
+        .set_motor_settings(soft)
+        .unwrap();
+    assert_eq!(world.restore_state(&driving), Err(StateError::WorldChanged));
+    assert_eq!(world.restore_state(&off), Err(StateError::WorldChanged));
+    // Another spring that does not fit changes nothing more: no state since holds a position
+    // motor.
+    let after = world.save_state();
+    let softer = MotorSettings::default().spring(SpringSettings::FrequencyAndDamping {
+        frequency: 1.0,
+        damping: 1.0,
+    });
+    let mut constraint = world.constraint_mut(hinge).unwrap();
+    constraint.set_motor_settings(softer).unwrap();
+    constraint.set_motor_state(MotorState::Velocity).unwrap();
+    world.restore_state(&after).unwrap();
 }
 
 #[test]

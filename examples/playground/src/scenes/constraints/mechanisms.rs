@@ -69,7 +69,7 @@ impl Mechanisms {
         {
             let mut motor = world.constraint_mut(windmill)?;
             motor.set_target_angular_velocity(WINDMILL_SPEED)?;
-            motor.set_motor_state(MotorState::Velocity);
+            motor.set_motor_state(MotorState::Velocity)?;
         }
 
         // Elevator: a platform on a vertical slider with a position motor, stiffer than Jolt's
@@ -122,7 +122,7 @@ impl Mechanisms {
         {
             let mut motor = world.constraint_mut(hinge1)?;
             motor.set_target_angular_velocity(2.0)?;
-            motor.set_motor_state(MotorState::Velocity);
+            motor.set_motor_state(MotorState::Velocity)?;
         }
 
         // Rack and pinion: a disc of radius 0.3 turning moves a bar along X, 1/0.3 rad per m.
@@ -163,7 +163,7 @@ impl Mechanisms {
         )?;
         world
             .constraint_mut(pinion_drive)?
-            .set_motor_state(MotorState::Velocity);
+            .set_motor_state(MotorState::Velocity)?;
 
         // A cart driven around a closed loop of eight points.
         let track = parts.fixed(world, &Shaped::cuboid([0.2, 0.2, 0.2])?, [-8.0, 0.2, 4.0])?;

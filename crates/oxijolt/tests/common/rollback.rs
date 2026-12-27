@@ -89,7 +89,7 @@ impl RollbackScene {
             .unwrap();
         let mut motor = world.constraint_mut(hinge).unwrap();
         motor.set_target_angular_velocity(1.0).unwrap();
-        motor.set_motor_state(MotorState::Velocity);
+        motor.set_motor_state(MotorState::Velocity).unwrap();
 
         let (chassis, car) = add_car(
             &mut world,

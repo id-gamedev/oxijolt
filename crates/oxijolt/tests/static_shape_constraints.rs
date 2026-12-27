@@ -169,7 +169,7 @@ fn a_gear_over_hinges_on_a_static_support_keeps_coupling_after_the_support_chang
         assert_eq!(references.gear1_constraint(), Some(hinges[0]));
         assert_eq!(references.gear2_constraint(), Some(hinges[1]));
         let mut motor = world.constraint_mut(hinges[0]).unwrap();
-        motor.set_motor_state(MotorState::Velocity);
+        motor.set_motor_state(MotorState::Velocity).unwrap();
         motor.set_target_angular_velocity(1.0).unwrap();
         for tick in 1..=TICKS {
             if change && tick == EDIT_TICK {

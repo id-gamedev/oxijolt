@@ -1383,7 +1383,8 @@ fn edge_frequency(bound: f64) -> f32 {
 fn world_constraint_springs_are_bounded_by_the_bodies_effective_mass() {
     // The hinge's motor and limits drive rotation parts, bounded by the sphere's largest
     // principal moment, 0.1 m for a radius of 0.5 m; the distance constraint's spring drives a
-    // translation part, bounded by its mass.
+    // translation part, bounded by its mass. The motor's spring only matters while the motor
+    // drives to a position, so it is checked then.
     let mass = limits::MAX_MASS;
     let (translation, rotation) = sphere_bounds(mass);
     let frequency = edge_frequency(rotation);
@@ -1393,14 +1394,22 @@ fn world_constraint_springs_are_bounded_by_the_bodies_effective_mass() {
     };
     let motor = |frequency| MotorSettings::default().spring(spring(frequency));
 
-    let (_, _, accepted) = hinged_sphere(mass, z_hinge().motor(motor(frequency)));
-    assert!(accepted.is_ok());
-    let (_, _, rejected) = hinged_sphere(mass, z_hinge().motor(motor(frequency.next_up())));
-    assert!(constraint_invalid(rejected));
+    let (mut world, _, accepted) = hinged_sphere(mass, z_hinge().motor(motor(frequency)));
+    let mut hinge = world.constraint_mut(accepted.unwrap()).unwrap();
+    assert!(hinge.set_motor_state(MotorState::Position).is_ok());
+    let (mut world, _, unchecked) =
+        hinged_sphere(mass, z_hinge().motor(motor(frequency.next_up())));
+    let mut hinge = world.constraint_mut(unchecked.unwrap()).unwrap();
+    assert!(hinge.set_motor_state(MotorState::Velocity).is_ok());
+    assert!(constraint_invalid(
+        hinge.set_motor_state(MotorState::Position)
+    ));
 
     let (mut world, _, hinge) = hinged_sphere(mass, z_hinge());
     let mut hinge = world.constraint_mut(hinge.unwrap()).unwrap();
+    assert!(hinge.set_motor_settings(motor(frequency.next_up())).is_ok());
     assert!(hinge.set_motor_settings(motor(frequency)).is_ok());
+    assert!(hinge.set_motor_state(MotorState::Position).is_ok());
     assert!(constraint_invalid(
         hinge.set_motor_settings(motor(frequency.next_up()))
     ));
@@ -1447,12 +1456,18 @@ fn a_shape_change_keeps_every_spring_within_the_new_effective_mass_bound() {
     let motor = |frequency| MotorSettings::default().spring(spring(frequency));
     let invalid = |result: Result<(), BodyError>| matches!(result, Err(BodyError::InvalidValue(_)));
 
-    // A hinge motor at the edge of a 1 kg sphere's rotation bound: a heavier sphere would give
-    // it too stiff a spring, a lighter one leaves room for a stiffer motor.
+    // A hinge motor driving to a position at the edge of a 1 kg sphere's rotation bound: a
+    // heavier sphere would give it too stiff a spring, a lighter one leaves room for a stiffer
+    // motor.
     let (_, rotation) = sphere_bounds(1.0);
     let edge = edge_frequency(rotation);
     let (mut world, body, hinge) = hinged_sphere(1.0, z_hinge().motor(motor(edge)));
     let hinge = hinge.unwrap();
+    world
+        .constraint_mut(hinge)
+        .unwrap()
+        .set_motor_state(MotorState::Position)
+        .unwrap();
     let heavier = world
         .body_mut(body)
         .unwrap()
@@ -1779,7 +1794,7 @@ fn slider_cone_swing_twist_and_six_dof_targets_are_bounded() {
 fn slider_swing_twist_and_six_dof_motor_springs_are_bounded() {
     // As in `world_constraint_springs_are_bounded_by_the_bodies_effective_mass`, for the motor
     // setters of the other driven kinds: translation motors by the mass, rotation motors by
-    // the largest principal moment.
+    // the largest principal moment once they drive to a position.
     let mass = limits::MAX_MASS;
     let (translation, rotation) = sphere_bounds(mass);
     let motor = |frequency| {
@@ -1806,19 +1821,51 @@ fn slider_swing_twist_and_six_dof_motor_springs_are_bounded() {
     let mut slider = world.constraint_mut(id.unwrap()).unwrap();
     check(translation, &mut |m| slider.set_motor_settings(m));
 
+    // A rotation motor takes any valid spring while it does not drive to a position, and
+    // refuses to drive to one under a spring too stiff for the body.
+    let rotation_edge = edge_frequency(rotation);
+    let position = MotorState::Position;
+
     let (mut world, _, id) = joined_sphere(mass, &SwingTwistConstraintSettings::default());
     let mut joint = world.constraint_mut(id.unwrap()).unwrap();
+    for state in [MotorState::Off, MotorState::Velocity] {
+        joint.set_swing_motor_state(state).unwrap();
+        joint.set_twist_motor_state(state).unwrap();
+        assert!(joint
+            .set_swing_motor_settings(motor(rotation_edge.next_up()))
+            .is_ok());
+        assert!(joint
+            .set_twist_motor_settings(motor(rotation_edge.next_up()))
+            .is_ok());
+    }
+    assert!(constraint_invalid(joint.set_swing_motor_state(position)));
+    assert!(constraint_invalid(joint.set_twist_motor_state(position)));
+    joint
+        .set_swing_motor_settings(motor(rotation_edge))
+        .unwrap();
+    joint
+        .set_twist_motor_settings(motor(rotation_edge))
+        .unwrap();
+    joint.set_swing_motor_state(position).unwrap();
+    joint.set_twist_motor_state(position).unwrap();
     check(rotation, &mut |m| joint.set_swing_motor_settings(m));
     check(rotation, &mut |m| joint.set_twist_motor_settings(m));
 
     let (mut world, _, id) = joined_sphere(mass, &SixDofConstraintSettings::default());
     let mut joint = world.constraint_mut(id.unwrap()).unwrap();
-    for (axis, bound) in [
-        (SixDofConstraintAxis::TranslationX, translation),
-        (SixDofConstraintAxis::RotationZ, rotation),
-    ] {
-        check(bound, &mut |m| joint.set_motor_settings(axis, m));
-    }
+    check(translation, &mut |m| {
+        joint.set_motor_settings(SixDofConstraintAxis::TranslationX, m)
+    });
+    let axis = SixDofConstraintAxis::RotationZ;
+    assert!(joint
+        .set_motor_settings(axis, motor(rotation_edge.next_up()))
+        .is_ok());
+    assert!(constraint_invalid(joint.set_motor_state(axis, position)));
+    joint
+        .set_motor_settings(axis, motor(rotation_edge))
+        .unwrap();
+    joint.set_motor_state(axis, position).unwrap();
+    check(rotation, &mut |m| joint.set_motor_settings(axis, m));
 }
 
 #[test]

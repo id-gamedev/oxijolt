@@ -17,9 +17,9 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
 - `PhysicsWorld::create_constraint` accepts bodies with locked axes (`BodySettings::allowed_dofs`)
   instead of refusing them with `BodyError::RestrictedDofs`. The lever-arm check bounds a body with
   a locked rotation in every orientation, and a constraint whose dynamic bodies all have a locked
-  rotation refuses non-zero frequency-mode springs on its rotation parts (hinge, swing-twist and
-  six-DOF rotation motors and the hinge limits spring), the default motor spring included; use
-  stiffness-mode springs there.
+  rotation refuses non-zero frequency-mode springs on its rotation parts (the hinge limits spring,
+  and the spring of a hinge, swing-twist or six-DOF rotation motor that drives to a position);
+  use stiffness-mode springs there.
 - `PhysicsWorld::create_constraint` accepts ragdoll parts, so a part can be held to another body or
   to another part. While such a constraint exists, `remove_ragdoll` and
   `RagdollMut::set_motion_type` refuse the ragdoll with `RagdollError::Body(UsedByConstraint)`.
@@ -40,6 +40,15 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
   is, instead of the new shape's own.
 
 ### Changed
+
+- `ConstraintMut::<HingeConstraint>::set_motor_state`, `<SwingTwistConstraint>::set_swing_motor_state`
+  and `set_twist_motor_state`, and `<SixDofConstraint>::set_motor_state` return
+  `Result<(), ConstraintError>`. A rotation motor's spring is checked against the bodies'
+  effective inertia when the motor is switched to `MotorState::Position` and when the spring is
+  replaced while the motor drives to a position, instead of at creation and on every replacement,
+  so a constraint whose motor never drives to a position takes any valid spring (a 2D hinge with
+  default settings is accepted). Replacing such a spring that fits by one that does not makes
+  earlier world states unrestorable, since they hold motor states but not motor settings.
 
 - Frequency-mode springs of world constraints are bounded per part: those of translation parts by
   the smallest mass of a dynamic body, those of rotation parts by the smallest largest principal

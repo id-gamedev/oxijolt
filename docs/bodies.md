@@ -428,7 +428,9 @@ keep a translation axis. Vehicles, ragdolls and a rotating rebase refuse such bo
 checks assume an unmasked body. Constraints accept them: their lever-arm check bounds a body with a
 locked rotation in every orientation, and a frequency-mode spring on a rotation part is refused
 when every dynamic body of the constraint has a locked rotation, since nothing bounds that part's
-effective inertia; give such a joint stiffness-mode springs ([constraints.md](constraints.md#limits-on-what-is-accepted)).
+effective inertia. A motor's spring is checked only when the motor drives to a position, so a
+default 2D hinge is accepted and runs a velocity motor; for a position motor give such a joint
+stiffness-mode springs ([constraints.md](constraints.md#limits-on-what-is-accepted)).
 
 ## Shape and motion type changes
 

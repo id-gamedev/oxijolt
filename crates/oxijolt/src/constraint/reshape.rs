@@ -5,7 +5,7 @@ use oxijolt_sys::*;
 
 use super::lever::{EffectiveMassBound, HeldPoints, LEVER_ARM_RULE, SPRING_BOUND_RULE};
 use super::world::{sealed::Part, ConstraintEntry};
-use super::{MotorSettings, SixDofConstraintAxis, SpringSettings};
+use super::{MotorSettings, MotorState, SixDofConstraintAxis, SpringSettings};
 use crate::limits;
 use crate::{AllowedDofs, BodyId, ConstraintType, PhysicsWorld, Vec3};
 
@@ -208,9 +208,17 @@ fn read_motor_spring(read: impl FnOnce(&mut JPH_MotorSettings)) -> SpringSetting
     MotorSettings::from_jph(out).spring
 }
 
+/// Whether a motor in the Jolt `state` uses its spring.
+fn is_position(state: JPH_MotorState) -> bool {
+    MotorState::from_jph(state).is_position()
+}
+
 /// Every spring of `entry` whose frequency-mode coefficients depend on the bodies' effective
-/// mass, as Jolt holds it now, with the kind of part it drives: the springs the settings'
-/// `springs` list at creation, as the setters since have replaced them.
+/// mass and that Jolt can use now, with the kind of part it drives: the springs the settings'
+/// `springs` list at creation, as the setters since have replaced them, and the springs of
+/// rotation motors that drive to a position. A rotation motor out of position mode is checked
+/// when it is switched to one; a shape change makes earlier states unrestorable, so none can
+/// bring it back in position mode with a spring that no longer fits.
 fn current_springs(entry: &ConstraintEntry) -> Vec<(Part, SpringSettings)> {
     let c = entry.constraint.as_ptr();
     // Every getter below is called on the live constraint the world owns, of the kind matched,
@@ -224,22 +232,26 @@ fn current_springs(entry: &ConstraintEntry) -> Vec<(Part, SpringSettings)> {
                 unsafe { JPH_DistanceConstraint_GetLimitsSpringSettings(c.cast(), out) }
             }),
         )],
-        ConstraintType::Hinge => vec![
-            (
+        ConstraintType::Hinge => {
+            let mut springs = vec![(
                 Part::Rotation,
                 read_spring(|out| {
                     // SAFETY: see `current_springs`.
                     unsafe { JPH_HingeConstraint_GetLimitsSpringSettings(c.cast(), out) }
                 }),
-            ),
-            (
-                Part::Rotation,
-                read_motor_spring(|out| {
-                    // SAFETY: see `current_springs`.
-                    unsafe { JPH_HingeConstraint_GetMotorSettings(c.cast(), out) }
-                }),
-            ),
-        ],
+            )];
+            // SAFETY: see `current_springs`.
+            if is_position(unsafe { JPH_HingeConstraint_GetMotorState(c.cast()) }) {
+                springs.push((
+                    Part::Rotation,
+                    read_motor_spring(|out| {
+                        // SAFETY: see `current_springs`.
+                        unsafe { JPH_HingeConstraint_GetMotorSettings(c.cast(), out) }
+                    }),
+                ));
+            }
+            springs
+        }
         ConstraintType::Slider => vec![
             (
                 Part::Translation,
@@ -256,22 +268,30 @@ fn current_springs(entry: &ConstraintEntry) -> Vec<(Part, SpringSettings)> {
                 }),
             ),
         ],
-        ConstraintType::SwingTwist => vec![
-            (
-                Part::Rotation,
-                read_motor_spring(|out| {
-                    // SAFETY: see `current_springs`.
-                    unsafe { JPH_SwingTwistConstraint_GetSwingMotorSettings(c.cast(), out) }
-                }),
-            ),
-            (
-                Part::Rotation,
-                read_motor_spring(|out| {
-                    // SAFETY: see `current_springs`.
-                    unsafe { JPH_SwingTwistConstraint_GetTwistMotorSettings(c.cast(), out) }
-                }),
-            ),
-        ],
+        ConstraintType::SwingTwist => {
+            let mut springs = Vec::new();
+            // SAFETY: see `current_springs`.
+            if is_position(unsafe { JPH_SwingTwistConstraint_GetSwingMotorState(c.cast()) }) {
+                springs.push((
+                    Part::Rotation,
+                    read_motor_spring(|out| {
+                        // SAFETY: see `current_springs`.
+                        unsafe { JPH_SwingTwistConstraint_GetSwingMotorSettings(c.cast(), out) }
+                    }),
+                ));
+            }
+            // SAFETY: see `current_springs`.
+            if is_position(unsafe { JPH_SwingTwistConstraint_GetTwistMotorState(c.cast()) }) {
+                springs.push((
+                    Part::Rotation,
+                    read_motor_spring(|out| {
+                        // SAFETY: see `current_springs`.
+                        unsafe { JPH_SwingTwistConstraint_GetTwistMotorSettings(c.cast(), out) }
+                    }),
+                ));
+            }
+            springs
+        }
         ConstraintType::SixDof => {
             let mut springs = Vec::new();
             for axis in SixDofConstraintAxis::ALL {
@@ -290,6 +310,11 @@ fn current_springs(entry: &ConstraintEntry) -> Vec<(Part, SpringSettings)> {
                             }
                         }),
                     ));
+                }
+                // SAFETY: see `current_springs`.
+                let state = unsafe { JPH_SixDOFConstraint_GetMotorState(c.cast(), axis.to_jph()) };
+                if part == Part::Rotation && !is_position(state) {
+                    continue;
                 }
                 springs.push((
                     part,

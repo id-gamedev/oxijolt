@@ -62,7 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Drive gear 1 at 2 rad/s with the hinge's velocity motor.
     let mut motor = world.constraint_mut(hinge1)?;
     motor.set_target_angular_velocity(2.0)?;
-    motor.set_motor_state(MotorState::Velocity);
+    motor.set_motor_state(MotorState::Velocity)?;
     for _ in 0..60 {
         assert!(world.step(1.0 / 60.0)?.is_complete());
     }
@@ -132,9 +132,14 @@ The settings are checked before anything reaches Jolt, and a failing call change
   the smallest largest principal moment of a dynamic body free to rotate about every axis. When
   every dynamic body has a locked rotation axis, as in a 2D game with `AllowedDofs::PLANE_2D`,
   nothing bounds a rotation part, and a frequency-mode spring with a non-zero frequency there is
-  refused, the default 2 Hz motor spring of a hinge, swing-twist or six-DOF constraint included.
-  Give such a joint stiffness-mode springs (`SpringSettings::StiffnessAndDamping`), or frequency 0
-  for a rigid position motor.
+  refused where it is checked. A rotation motor's spring (hinge, swing-twist, six-DOF rotation)
+  is checked only when it can take effect: when the motor is switched to `MotorState::Position`
+  (`set_motor_state` then fails with `ConstraintError::InvalidValue`) and when it is replaced
+  while the motor drives to a position. So a 2D hinge with default settings is created and can
+  run a velocity motor, but its default 2 Hz spring cannot drive to a position. Give such a joint
+  stiffness-mode springs (`SpringSettings::StiffnessAndDamping`), or frequency 0 for a rigid
+  position motor. Motor settings are not part of a `WorldState` while motor states are, so
+  replacing a motor spring that fits by one that does not makes earlier states unrestorable.
 - **Shape changes.** `BodyMut::set_shape` on a dynamic body checks the lever arms and springs of
   every constraint that uses it again with the new mass properties, and refuses the shape when one
   fails ([Bodies](#bodies)).

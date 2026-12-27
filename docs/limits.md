@@ -958,7 +958,10 @@ rotation Jolt masks the rows and columns of the locked world axes out of `W`
 about an axis close to a locked one the term can take any value above Jolt's cut-off of `FLT_MIN`,
 where `k = ω² / (aᵀ W a)` overflows `f32` for every frequency of practical use, so such a body
 bounds nothing and a constraint whose dynamic bodies all have a locked rotation refuses non-zero
-frequency-mode springs on its rotation parts. For a
+frequency-mode springs on its rotation parts. A motor's spring enters only while the motor drives
+to a position (Jolt's `IsPositionMotor`; the velocity and off states compute no spring), so a
+rotation motor's spring is checked when the motor is switched to a position and when it is
+replaced in that state. For a
 wheel's suspension it is `MAX_MASS`, since Jolt's suspension effective mass is at most the chassis
 mass (`VehicleConstraint.cpp:448-451`).
 

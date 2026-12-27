@@ -7,7 +7,7 @@ use std::ptr::NonNull;
 use oxijolt_sys::*;
 
 use super::id::{AnyConstraintId, ConstraintId};
-use super::lever::{check_spring, EffectiveMassBound, HeldPoints};
+use super::lever::{check_spring, EffectiveMassBound, HeldPoints, SPRING_BOUND_RULE};
 use super::SpringSettings;
 use crate::body::with_locked_bodies;
 use crate::owned::{JoltObject, Owned};
@@ -235,6 +235,12 @@ impl MotorState {
         }
     }
 
+    /// Whether the motor drives to a position, the only state in which Jolt uses its spring
+    /// (`IsPositionMotor`).
+    pub(crate) fn is_position(self) -> bool {
+        self == Self::Position
+    }
+
     pub(crate) fn from_jph(state: JPH_MotorState) -> Self {
         if state == JPH_MotorState_Velocity {
             Self::Velocity
@@ -424,6 +430,47 @@ impl<K: ConstraintKind> ConstraintMut<'_, K> {
     pub(crate) fn effective_mass_bound(&self, part: sealed::Part) -> f64 {
         self.entry().effective_mass_bound.of(part)
     }
+
+    /// `Err(InvalidValue)` unless the spring of a rotation motor that is to drive to a position
+    /// fits the rotation bound.
+    pub(crate) fn check_position_motor_spring(
+        &self,
+        spring: SpringSettings,
+    ) -> Result<(), ConstraintError> {
+        check_spring(spring, self.effective_mass_bound(sealed::Part::Rotation))
+    }
+
+    /// Admits `new` as the spring of a rotation motor that holds `old` and is in `state`.
+    ///
+    /// Jolt uses a motor's spring only while the motor drives to a position, so the spring is
+    /// checked against the rotation bound only then (and when the motor is switched to a
+    /// position, [`check_position_motor_spring`](Self::check_position_motor_spring)); otherwise
+    /// it is only validated. A world state holds motor states but not motor settings, so a
+    /// state saved while the motor drove to a position with a spring that fits would run a new
+    /// spring that does not fit once restored: replacing a spring that fits by one that does not
+    /// makes every earlier state unrestorable. Every state saved since a spring that does not
+    /// fit was installed has the motor out of position mode, which the switch refuses, so
+    /// replacing it by another that does not fit keeps them. Fails, changing nothing, with
+    /// `InvalidValue`.
+    pub(crate) fn admit_rotation_motor_spring(
+        &mut self,
+        old: SpringSettings,
+        new: SpringSettings,
+        state: MotorState,
+    ) -> Result<(), ConstraintError> {
+        new.validate().map_err(ConstraintError::InvalidValue)?;
+        let bound = self.effective_mass_bound(sealed::Part::Rotation);
+        if new.fits_effective_mass(bound) {
+            return Ok(());
+        }
+        if state.is_position() {
+            return Err(ConstraintError::InvalidValue(SPRING_BOUND_RULE));
+        }
+        if old.fits_effective_mass(bound) {
+            self.world.note_structure_change();
+        }
+        Ok(())
+    }
 }
 
 impl PhysicsWorld {
@@ -474,11 +521,16 @@ impl PhysicsWorld {
     /// translation part (distance, slider, path, six-DOF translation) is bounded by the
     /// smallest mass of a dynamic body; one of a rotation part (hinge, swing-twist, six-DOF
     /// rotation) by the smallest largest principal moment of a dynamic body that may rotate
-    /// about every axis. When every dynamic body of the constraint has a locked rotation axis,
-    /// nothing bounds the effective inertia of a rotation part (Jolt's inverse inertia about an
-    /// axis close to a locked one can be any small value), so a frequency-mode spring with a
-    /// non-zero frequency on a rotation part is refused, the default motor spring of a hinge,
-    /// swing-twist or six-DOF constraint included: give such a constraint stiffness-mode springs
+    /// about every axis. Jolt uses a motor's spring only while the motor drives to a position
+    /// ([`MotorState::Position`]), and a new constraint's motors are off, so the springs of
+    /// rotation motors (hinge, swing-twist, six-DOF rotation) are checked when a motor is
+    /// switched to a position and when one is replaced while the motor drives to a position;
+    /// until then they are only validated. When every dynamic body of the constraint has a
+    /// locked rotation axis, nothing bounds the effective inertia of a rotation part (Jolt's
+    /// inverse inertia about an axis close to a locked one can be any small value), so a
+    /// frequency-mode spring with a non-zero frequency on a rotation part is refused where it
+    /// is checked: the default motor spring lets a 2D hinge be created and driven by velocity,
+    /// but not switched to a position motor. Give such a constraint stiffness-mode springs
     /// ([`SpringSettings::StiffnessAndDamping`]), which are bounded on their own. A part about
     /// an axis that every dynamic body has locked does nothing; Jolt deactivates it. While the
     /// constraint exists, the motion type changes of [`BodyMut`](crate::BodyMut) refuse its
@@ -518,7 +570,7 @@ impl PhysicsWorld {
     ///     &HingeConstraintSettings::new(RVec3::new(0.15, 0.0, 0.0), up, side),
     /// )?;
     /// let mut motor = world.constraint_mut(hinge)?;
-    /// motor.set_motor_state(MotorState::Position);
+    /// motor.set_motor_state(MotorState::Position)?;
     /// motor.set_target_angle(std::f32::consts::FRAC_PI_2)?;
     /// for _ in 0..120 {
     ///     assert!(world.step(1.0 / 60.0)?.is_complete());
