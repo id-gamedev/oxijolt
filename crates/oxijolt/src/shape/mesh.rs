@@ -325,9 +325,10 @@ impl Shape {
     /// not expose a shape's user data otherwise.
     fn record_convex_extent(&self, extent: f32) {
         let data = CONVEX_EXTENT_TAG | u64::from(extent.to_bits());
-        // SAFETY: the mesh is live and was just created by the caller, which has not handed it
-        // out, so nothing reads it while the user data changes.
-        unsafe { JPH_Shape_SetUserData(self.0.as_ptr(), data) };
+        // SAFETY: the mesh is live and was just created by the caller, which has neither handed
+        // it out nor cloned it, so nothing reads it while the user data changes. joltc takes the
+        // shape as mutable; Jolt's `SetUserData` writes only `mUserData`.
+        unsafe { JPH_Shape_SetUserData(self.as_ptr().cast_mut(), data) };
     }
 }
 

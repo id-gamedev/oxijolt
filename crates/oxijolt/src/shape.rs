@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ptr::null;
+use std::sync::Arc;
 
 use oxijolt_sys::*;
 
@@ -35,11 +36,19 @@ pub(crate) use static_only::static_only_leaves_are_meshes_of;
 
 /// A collision shape that bodies are created from.
 ///
-/// Owns one Jolt reference. Every body created from it holds its own reference, so the shape
+/// Holds one Jolt reference. Every body created from it holds its own reference, so the shape
 /// may be dropped while bodies use it. Jolt shapes cannot change after construction, so one
 /// shape may serve any number of bodies in any number of worlds. To change a compound at run
 /// time, edit a [`MutableCompound`] and install the shapes it publishes.
-pub struct Shape(Owned<JPH_Shape>);
+///
+/// Cloning is cheap: the clones share the one Jolt shape (and its reference), which is released
+/// when the last clone is dropped, so a built shape can be cached and handed out without
+/// building it again.
+#[derive(Clone)]
+pub struct Shape(Arc<ShapeReference>);
+
+/// The one Jolt reference that a [`Shape`] and its clones share.
+struct ShapeReference(Owned<JPH_Shape>);
 
 impl fmt::Debug for Shape {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -49,11 +58,12 @@ impl fmt::Debug for Shape {
 
 // SAFETY: Jolt shapes are immutable after construction and `RefTarget` counts references
 // atomically, so a shape may be used and released from any thread
-// (https://jrouwe.github.io/JoltPhysicsDocs/5.6.0/index.html#memory-management).
-unsafe impl Send for Shape {}
-// SAFETY: as for `Send`; `&Shape` only lets bodies take further references and read the
+// (https://jrouwe.github.io/JoltPhysicsDocs/5.6.0/index.html#memory-management). The only write,
+// a new mesh's user data (`record_convex_extent`), happens before the shape is shared.
+unsafe impl Send for ShapeReference {}
+// SAFETY: as for `Send`; shared access only lets bodies take further references and read the
 // immutable shape.
-unsafe impl Sync for Shape {}
+unsafe impl Sync for ShapeReference {}
 
 /// Jolt's `SubShapeID`: the path from a body's root shape to the leaf shape that was hit (a
 /// compound child, a heightfield triangle).
@@ -837,7 +847,7 @@ impl Shape {
     /// from.
     pub fn compound_sub_shape(&self, id: SubShapeId) -> Option<CompoundSubShape> {
         // SAFETY: `self` keeps the shape alive for the call.
-        unsafe { compound_sub_shape_of(self.0.as_non_null(), id) }
+        unsafe { compound_sub_shape_of(self.0 .0.as_non_null(), id) }
     }
 
     /// Takes over a shape returned by a shape `Create` call, where null means joltc could not
@@ -848,12 +858,17 @@ impl Shape {
     unsafe fn from_raw(ptr: *mut JPH_Shape) -> Result<Self, ShapeError> {
         // SAFETY: the caller hands over one reference to a live shape, or null.
         unsafe { Owned::from_raw(ptr) }
-            .map(Self)
+            .map(Self::from_owned)
             .ok_or(ShapeError::AllocationFailed)
     }
 
+    /// The shape that holds the one reference `shape` owns.
+    pub(crate) fn from_owned(shape: Owned<JPH_Shape>) -> Self {
+        Self(Arc::new(ShapeReference(shape)))
+    }
+
     pub(crate) fn as_ptr(&self) -> *const JPH_Shape {
-        self.0.as_ptr()
+        self.0 .0.as_ptr()
     }
 
     /// Jolt's concrete shape type.

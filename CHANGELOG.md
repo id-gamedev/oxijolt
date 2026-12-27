@@ -6,6 +6,9 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
 
 ### Added
 
+- `Shape` implements `Clone`. Clones share the one Jolt shape and its reference, counted on the
+  Rust side, so a cache can hand out built shapes without building them again; the Jolt
+  reference is released when the last clone is dropped.
 - `CharacterRef::active_contacts_into` reads a character's contacts into a caller's buffer, which
   it clears first, so a game that reads them every frame reuses one allocation.
 - `BodySettings::collide_kinematic_vs_non_dynamic`, `BodyRef::collide_kinematic_vs_non_dynamic` and
