@@ -91,7 +91,8 @@ Planned:
 - CI builds and tests Windows (MSVC) and Linux (GCC) on x86_64 and macOS (Apple clang) on Apple
   silicon, each in five configurations: default, `cross-platform-deterministic`,
   `double-precision`, `debug-renderer` and `asserts`. The bindings are committed for 64-bit
-  Windows, Linux, macOS and Android targets; only the three CI targets are tested.
+  Windows, Linux, macOS, iOS and Android targets and for wasm32; CI tests the three targets above
+  and `wasm32-unknown-unknown`.
 - Rust 1.88 or newer (checked in CI). The public API follows the rules in
   [docs/api-guidelines.md](docs/api-guidelines.md).
 - Jolt and joltc come prebuilt on x86_64 Windows (MSVC), x86_64 Linux (GNU) and macOS on Apple

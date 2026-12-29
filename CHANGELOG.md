@@ -55,6 +55,14 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
 - `BodyMut::set_shape_with_mass_and_inertia` and `check_shape_with_mass_and_inertia` change a
   body's shape and give it a provided mass and inertia, checked as `BodySettings::mass_and_inertia`
   is, instead of the new shape's own.
+- iOS: both crates build for `aarch64-apple-ios` (devices), `aarch64-apple-ios-sim` and
+  `x86_64-apple-ios` (the simulator), which share the `gnu` bindings. Jolt and joltc build from
+  source with Xcode's iPhoneOS or iPhoneSimulator SDK for the target's one architecture. The
+  CMake toolchain file `crates/oxijolt-sys/ios/ios.toolchain.cmake`, named per target in
+  `CMAKE_TOOLCHAIN_FILE_<target>`, also compiles them for the deployment target rustc links for
+  (`IPHONEOS_DEPLOYMENT_TARGET`) instead of joltc's iOS 11.0. The build script is unchanged, so
+  the release archives of the other targets still match. Releases have no iOS archives, and CI
+  builds no iOS target ([building.md](docs/building.md#ios)).
 
 ### Changed
 
