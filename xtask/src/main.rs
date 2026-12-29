@@ -322,6 +322,7 @@ fn write(root: &Path, output: &Output) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::bindgen_options::clang_target;
     use super::is_bindgen_var;
     use super::targets::*;
 
@@ -411,6 +412,19 @@ mod tests {
                 "x86_64-unknown-freebsd".to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn simulator_triples_are_spelled_for_clang() {
+        assert_eq!(
+            clang_target("aarch64-apple-ios-sim"),
+            "aarch64-apple-ios-simulator"
+        );
+        for family in FAMILIES {
+            for target in family.targets.iter().filter(|t| !t.ends_with("-sim")) {
+                assert_eq!(clang_target(target), *target);
+            }
+        }
     }
 
     #[test]
