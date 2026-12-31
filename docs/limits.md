@@ -760,7 +760,8 @@ mass rule:
 
 `RagdollSettings::new_stabilized` refuses parts with a provided inertia: `Ragdoll::Stabilize`
 multiplies the tensor by the part's new mass over its old (`Ragdoll.cpp:130-140`), which can take a
-moment below the floor. `BodyMut::set_shape` computes the inertia from the new shape again.
+moment below the floor. `BodyMut::set_shape` computes the inertia from the new shape again;
+`BodyMut::set_shape_with_mass_and_inertia` checks a provided inertia by the rules above.
 
 ## Soft body inertia
 
@@ -943,9 +944,24 @@ Jolt derives a stiffness `k` and damping `c` from every spring (`SpringPart.h:36
 stay at most `MAX_SPRING_COEFFICIENT`: in stiffness mode directly, in frequency mode through an
 upper bound of the effective mass. For a ragdoll joint that bound is computed at creation from the
 parts' masses and inertias, including Jolt's `Stabilize` (`Ragdoll.cpp:135-185`); see
-`SpringSettings`. For a world constraint it is computed at creation from its two bodies: over the
-dynamic ones, the larger of the mass and the largest principal moment of inertia
-(`PhysicsWorld::create_constraint`); the constraint's spring setters use the same bound. For a
+`SpringSettings`. For a world constraint it is computed at creation from its two bodies
+(`PhysicsWorld::create_constraint`), and the constraint's spring setters use the same bound. Jolt
+sums one term per body into a part's inverse effective mass (`AxisConstraintPart.h:76-134`,
+`AngleConstraintPart.h`), each at least 0, so the effective mass is at most the inverse of any
+dynamic body's term. A translation part's term is at least the body's inverse mass, which locked
+axes leave as it is (Jolt masks the velocity, `MotionProperties::LockTranslation`), so its bound is
+the smallest mass of a dynamic body. A rotation part's term about the unit axis `a` is
+`aᵀ W a` with `W` the body's world-space inverse inertia, at least its smallest principal inverse
+inertia, so its bound is the smallest largest principal moment of a dynamic body. With a locked
+rotation Jolt masks the rows and columns of the locked world axes out of `W`
+(`MotionProperties::GetInverseInertiaForRotation`, `MultiplyWorldSpaceInverseInertiaByVector`):
+about an axis close to a locked one the term can take any value above Jolt's cut-off of `FLT_MIN`,
+where `k = ω² / (aᵀ W a)` overflows `f32` for every frequency of practical use, so such a body
+bounds nothing and a constraint whose dynamic bodies all have a locked rotation refuses non-zero
+frequency-mode springs on its rotation parts. A motor's spring enters only while the motor drives
+to a position (Jolt's `IsPositionMotor`; the velocity and off states compute no spring), so a
+rotation motor's spring is checked when the motor is switched to a position and when it is
+replaced in that state. For a
 wheel's suspension it is `MAX_MASS`, since Jolt's suspension effective mass is at most the chassis
 mass (`VehicleConstraint.cpp:448-451`).
 
@@ -1335,6 +1351,13 @@ steps, in the `asserts` build:
 A derivation in the style of `MAX_WEIGHT_IMPULSE` (products of the largest accepted inverse inertia,
 lever and impulse kept finite in `f32`) allows levers of hundreds of metres and does not exclude the
 second failure, so the bound is the measured onset divided by 2.7.
+
+A body with a locked rotation axis has the masked inverse inertia `P W P` in Jolt's solver, `P` the
+projection on its free world rotation axes, which changes as the body turns. Its lever terms have
+`trace([r]× P W P [r]×ᵀ) <= |r|² trace(P W P) <= |r|² trace(W)`, the last a constant of the body, so
+`create_constraint` checks `mass · trace(I⁻¹) · |r|²` against the bound for such a body, in every
+orientation it can reach. The inverse mass in `K` is not masked (Jolt masks the velocity step), so
+locked translation axes change nothing.
 
 ## Kinematic drive
 

@@ -5,8 +5,7 @@ use std::fmt;
 use oxijolt_sys::*;
 
 use crate::limits::{
-    self, check_provided_inertia, is_angular_velocity, is_friction, is_gravity_factor, is_in_frame,
-    is_linear_velocity, is_mass,
+    self, check_provided_inertia, is_friction, is_gravity_factor, is_in_frame, is_mass,
 };
 use crate::math::{is_finite_non_negative, ROTATION_RULE};
 use crate::owned::{JoltObject, Owned};
@@ -182,6 +181,8 @@ pub struct BodySettings {
     rotation: Quat,
     linear_velocity: Vec3,
     angular_velocity: Vec3,
+    max_linear_velocity: f32,
+    max_angular_velocity: f32,
     friction: f32,
     restitution: f32,
     linear_damping: f32,
@@ -197,6 +198,7 @@ pub struct BodySettings {
     pub(crate) user_data: u64,
     pub(crate) allow_dynamic_or_kinematic: bool,
     pub(crate) collision_group: Option<CollisionGroup>,
+    pub(crate) collide_kinematic_vs_non_dynamic: bool,
 }
 
 impl Default for BodySettings {
@@ -209,6 +211,8 @@ impl Default for BodySettings {
             rotation: Quat::IDENTITY,
             linear_velocity: Vec3::ZERO,
             angular_velocity: Vec3::ZERO,
+            max_linear_velocity: limits::MAX_LINEAR_VELOCITY,
+            max_angular_velocity: limits::MAX_ANGULAR_VELOCITY,
             friction: 0.2,
             restitution: 0.0,
             linear_damping: 0.05,
@@ -224,6 +228,7 @@ impl Default for BodySettings {
             user_data: 0,
             allow_dynamic_or_kinematic: false,
             collision_group: None,
+            collide_kinematic_vs_non_dynamic: false,
         }
     }
 }
@@ -271,6 +276,13 @@ pub(crate) const STATIC_DOFS_RULE: &str = "a static body that cannot move keeps 
 /// which may carry a mesh, pairs with a sensor, and Jolt cannot collide a mesh with a mesh or a
 /// heightfield.
 pub(crate) const SENSOR_SHAPE_RULE: &str = "a sensor cannot use a shape for static bodies only";
+
+/// Why a body with [`BodySettings::collide_kinematic_vs_non_dynamic`] may not use a shape that
+/// `Shape::MustBeStatic` reports: the switch pairs a kinematic body with static and kinematic
+/// ones, a kinematic body may carry a mesh, and Jolt cannot collide a mesh with a mesh or a
+/// heightfield.
+pub(crate) const KINEMATIC_VS_NON_DYNAMIC_SHAPE_RULE: &str =
+    "a body that collides kinematic vs non-dynamic cannot use a shape for static bodies only";
 
 /// What Jolt asks of a shape that `Shape::MustBeStatic` reports.
 pub(crate) const STATIC_SHAPE_RULE: &str = "this shape can only be used by static bodies";
@@ -321,21 +333,43 @@ impl BodySettings {
         self
     }
 
-    /// Initial linear velocity in m/s, finite and at most [`limits::MAX_LINEAR_VELOCITY`] long
-    /// (Jolt's own length, Jolt's default maximum); zero for a static body that may move.
-    /// Default zero.
+    /// Initial linear velocity in m/s, finite and at most
+    /// [`max_linear_velocity`](Self::max_linear_velocity) long (Jolt's own length); zero for a
+    /// static body that may move. Default zero.
     #[must_use]
     pub fn linear_velocity(mut self, value: Vec3) -> Self {
         self.linear_velocity = value;
         self
     }
 
-    /// Initial angular velocity in rad/s, finite and at most [`limits::MAX_ANGULAR_VELOCITY`]
-    /// long (Jolt's own length, Jolt's default maximum); zero for a static body that may move.
-    /// Default zero.
+    /// Initial angular velocity in rad/s, finite and at most
+    /// [`max_angular_velocity`](Self::max_angular_velocity) long (Jolt's own length); zero for a
+    /// static body that may move. Default zero.
     #[must_use]
     pub fn angular_velocity(mut self, value: Vec3) -> Self {
         self.angular_velocity = value;
+        self
+    }
+
+    /// The body's largest linear velocity in m/s, above 0 and at most
+    /// [`limits::MAX_BODY_LINEAR_VELOCITY`]: Jolt clamps the body's velocity to it every step and
+    /// on every velocity set through [`BodyMut`](crate::BodyMut) (Jolt
+    /// `BodyCreationSettings::mMaxLinearVelocity`). Lower it to cap a body's speed, raise it for
+    /// projectiles. Default [`limits::MAX_LINEAR_VELOCITY`], Jolt's default.
+    #[must_use]
+    pub fn max_linear_velocity(mut self, value: f32) -> Self {
+        self.max_linear_velocity = value;
+        self
+    }
+
+    /// The body's largest angular velocity in rad/s, above 0 and at most
+    /// [`limits::MAX_BODY_ANGULAR_VELOCITY`]; Jolt clamps to it like
+    /// [`max_linear_velocity`](Self::max_linear_velocity) (Jolt
+    /// `BodyCreationSettings::mMaxAngularVelocity`). Default [`limits::MAX_ANGULAR_VELOCITY`],
+    /// Jolt's default.
+    #[must_use]
+    pub fn max_angular_velocity(mut self, value: f32) -> Self {
+        self.max_angular_velocity = value;
         self
     }
 
@@ -413,7 +447,8 @@ impl BodySettings {
     /// definite and well conditioned ([`Inertia`] and [docs/limits.md#provided-inertia] have the
     /// details).
     ///
-    /// [`BodyMut::set_shape`] computes the inertia from the new shape again.
+    /// [`BodyMut::set_shape`] computes the inertia from the new shape again;
+    /// [`BodyMut::set_shape_with_mass_and_inertia`] gives the body a mass and inertia again.
     /// [`RagdollSettings::new_stabilized`] refuses parts with a provided inertia.
     ///
     /// ```
@@ -433,6 +468,7 @@ impl BodySettings {
     /// [`limits::MIN_PROVIDED_INERTIA`]: crate::limits::MIN_PROVIDED_INERTIA
     /// [docs/limits.md#provided-inertia]: https://github.com/pockerhead/oxijolt/blob/main/docs/limits.md#provided-inertia
     /// [`BodyMut::set_shape`]: crate::BodyMut::set_shape
+    /// [`BodyMut::set_shape_with_mass_and_inertia`]: crate::BodyMut::set_shape_with_mass_and_inertia
     /// [`RagdollSettings::new_stabilized`]: crate::RagdollSettings::new_stabilized
     #[must_use]
     pub fn mass_and_inertia(mut self, mass: f32, inertia: Inertia) -> Self {
@@ -506,7 +542,8 @@ impl BodySettings {
     /// detects sleeping bodies, and never falls asleep itself. One put to sleep with
     /// [`BodyMut::deactivate`] detects awake bodies only, like a static sensor, and stays asleep
     /// while they pass through it. A kinematic body is detected by
-    /// static and kinematic sensors; a kinematic sensor does not detect static bodies.
+    /// static and kinematic sensors; a kinematic sensor does not detect static bodies unless one
+    /// of the two has [`collide_kinematic_vs_non_dynamic`](Self::collide_kinematic_vs_non_dynamic).
     ///
     /// A character is never blocked by a sensor but lists it among its contacts
     /// ([`CharacterContact::is_sensor`]); vehicle wheels ignore sensors; soft bodies report them
@@ -576,6 +613,35 @@ impl BodySettings {
         self
     }
 
+    /// Whether a kinematic body makes contacts with static and kinematic bodies (Jolt
+    /// `BodyCreationSettings::mCollideKinematicVsNonDynamic`). Default false: Jolt pairs a
+    /// kinematic body only with dynamic bodies and sensors.
+    ///
+    /// A pair is tested when either of its bodies has the switch on, so it works on the kinematic
+    /// body or on the static or kinematic body it should touch. The contacts reach a
+    /// [`ContactListener`] and the [`ContactEvent`]s like any other; they create no contact
+    /// constraint, since neither body can be moved by it, so nothing is pushed. As for every pair,
+    /// Jolt tests it only while one of its bodies is awake: a kinematic body at rest falls asleep
+    /// and stops reporting until it moves or is woken. Expect more collision work: every
+    /// kinematic body near the static world is tested against it each step.
+    ///
+    /// A body with the switch on cannot use a shape that only static bodies may use (a mesh,
+    /// heightfield or plane, or a compound that contains one), whatever its motion type: the pair
+    /// it enables could be a mesh against a mesh or a heightfield, which Jolt cannot collide.
+    /// [`PhysicsWorld::create_body`] refuses it with [`BodyError::InvalidValue`].
+    ///
+    /// Change it later with
+    /// [`BodyMut::set_collide_kinematic_vs_non_dynamic`](crate::BodyMut::set_collide_kinematic_vs_non_dynamic).
+    ///
+    /// [`ContactListener`]: crate::ContactListener
+    /// [`ContactEvent`]: crate::ContactEvent
+    /// [`PhysicsWorld::create_body`]: crate::PhysicsWorld::create_body
+    #[must_use]
+    pub fn collide_kinematic_vs_non_dynamic(mut self, value: bool) -> Self {
+        self.collide_kinematic_vs_non_dynamic = value;
+        self
+    }
+
     /// Whether Jolt gives the body motion properties (`BodyCreationSettings::HasMassProperties`):
     /// it is not static, or it may become kinematic or dynamic.
     pub(crate) fn can_move(&self) -> bool {
@@ -596,11 +662,17 @@ impl BodySettings {
         if !self.rotation.is_valid_rotation() {
             return invalid(ROTATION_RULE);
         }
-        if !is_linear_velocity(self.linear_velocity) {
-            return invalid(limits::LINEAR_VELOCITY_RULE);
+        if !limits::is_max_linear_velocity(self.max_linear_velocity) {
+            return invalid(limits::MAX_LINEAR_VELOCITY_RULE);
         }
-        if !is_angular_velocity(self.angular_velocity) {
-            return invalid(limits::ANGULAR_VELOCITY_RULE);
+        if !limits::is_max_angular_velocity(self.max_angular_velocity) {
+            return invalid(limits::MAX_ANGULAR_VELOCITY_RULE);
+        }
+        if !limits::is_velocity_within(self.linear_velocity, self.max_linear_velocity) {
+            return invalid(limits::INITIAL_LINEAR_VELOCITY_RULE);
+        }
+        if !limits::is_velocity_within(self.angular_velocity, self.max_angular_velocity) {
+            return invalid(limits::INITIAL_ANGULAR_VELOCITY_RULE);
         }
         if !is_friction(self.friction) {
             return invalid(limits::FRICTION_RULE);
@@ -756,6 +828,8 @@ impl CreationSettings {
         unsafe {
             JPH_BodyCreationSettings_SetLinearVelocity(ptr, &linear_velocity);
             JPH_BodyCreationSettings_SetAngularVelocity(ptr, &angular_velocity);
+            JPH_BodyCreationSettings_SetMaxLinearVelocity(ptr, settings.max_linear_velocity);
+            JPH_BodyCreationSettings_SetMaxAngularVelocity(ptr, settings.max_angular_velocity);
             JPH_BodyCreationSettings_SetFriction(ptr, settings.friction);
             JPH_BodyCreationSettings_SetRestitution(ptr, settings.restitution);
             JPH_BodyCreationSettings_SetLinearDamping(ptr, settings.linear_damping);
@@ -773,6 +847,10 @@ impl CreationSettings {
             JPH_BodyCreationSettings_SetAllowDynamicOrKinematic(
                 ptr,
                 settings.allow_dynamic_or_kinematic,
+            );
+            JPH_BodyCreationSettings_SetCollideKinematicVsNonDynamic(
+                ptr,
+                settings.collide_kinematic_vs_non_dynamic,
             );
         }
         if let Some(group) = &settings.collision_group {

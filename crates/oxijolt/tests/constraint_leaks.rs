@@ -105,7 +105,7 @@ fn constraint_round(scene: &mut Scene, round: usize) {
     let (hinge1, hinge2) = (hinge(world, 4), hinge(world, 5));
     let mut motor = world.constraint_mut(hinge1).unwrap();
     motor.set_target_angular_velocity(1.0).unwrap();
-    motor.set_motor_state(MotorState::Velocity);
+    motor.set_motor_state(MotorState::Velocity).unwrap();
     let gear = GearConstraintSettings::new(Z, Z, 2.0).constraints(hinge1, hinge2);
     let gear = world.create_constraint(b[4], b[5], &gear).unwrap();
 
@@ -124,7 +124,7 @@ fn constraint_round(scene: &mut Scene, round: usize) {
     let swing = world.create_constraint(anchor, b[9], &swing).unwrap();
     let mut motor = world.constraint_mut(swing).unwrap();
     motor.set_target_orientation_cs(quat_about(Z, 0.2)).unwrap();
-    motor.set_swing_motor_state(MotorState::Position);
+    motor.set_swing_motor_state(MotorState::Position).unwrap();
     ids.push(swing.into());
     let six = SixDofConstraintSettings::new(p(world, 10), X, Y);
     let six = world.create_constraint(anchor, b[10], &six).unwrap();
@@ -132,7 +132,9 @@ fn constraint_round(scene: &mut Scene, round: usize) {
     motor
         .set_target_velocity_cs(Vec3::new(0.1, 0.0, 0.0))
         .unwrap();
-    motor.set_motor_state(SixDofConstraintAxis::TranslationX, MotorState::Velocity);
+    motor
+        .set_motor_state(SixDofConstraintAxis::TranslationX, MotorState::Velocity)
+        .unwrap();
     ids.push(six.into());
 
     let (a, c) = (p(world, 11), p(world, 12));

@@ -17,6 +17,9 @@ pub const LIST_FILE: &str = "prebuilt.txt";
 /// A release records a fingerprint of these files, and a build uses an archive only while its
 /// own files give the same fingerprint. A new input of the CMake build is added here; the
 /// CMake path prints its rerun rules from this list too.
+///
+/// `ios/ios.toolchain.cmake` is deliberately left out: no release has an iOS archive, so it feeds
+/// no archived build, and listing it would change the fingerprint of every target.
 pub const SOURCE_INPUTS: &[&str] = &[
     "native",
     "build.rs",

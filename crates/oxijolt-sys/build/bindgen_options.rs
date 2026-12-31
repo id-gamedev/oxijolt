@@ -38,8 +38,8 @@ pub const DEBUG_RENDERER_FUNCTIONS: &[&str] = &[
 /// - Rust target 1.82 and edition 2021 are pinned, so the invoking rustc does not change it;
 /// - Prettyplease formats it, so the installed rustfmt does not;
 /// - header comments are dropped, because their text varies between libclang versions;
-/// - `-ffreestanding` with an explicit `--target=` parses against Clang's own headers, so one
-///   host generates the bindings of every target;
+/// - `-ffreestanding` with an explicit `--target=` ([`clang_target`]) parses against Clang's own
+///   headers, so one host generates the bindings of every target;
 /// - `-fvisibility=default` keeps the declarations visible on wasm32, whose Clang driver hides
 ///   them by default and bindgen then emits no functions; other targets already default to it.
 pub fn builder(
@@ -53,7 +53,7 @@ pub fn builder(
         .header(header.display().to_string())
         .clang_arg(format!("-I{}", include_dir.display()))
         .clang_arg("-ffreestanding")
-        .clang_arg(format!("--target={target}"))
+        .clang_arg(format!("--target={}", clang_target(target)))
         .clang_arg("-fvisibility=default")
         .allowlist_item("JPH_.*")
         .allowlist_item("JobSystemThreadPoolConfig")
@@ -80,4 +80,14 @@ pub fn builder(
         }
     }
     builder
+}
+
+/// Clang's spelling of the Rust target triple `target`. Rust names the environment of the Apple
+/// simulators `sim`, which Clang refuses for its own `simulator`; the other registered triples are
+/// spelled alike.
+pub fn clang_target(target: &str) -> String {
+    match target.strip_suffix("-sim") {
+        Some(base) => format!("{base}-simulator"),
+        None => target.to_owned(),
+    }
 }

@@ -130,6 +130,25 @@ impl VehicleCollisionTester {
         }
     }
 
+    /// This tester for wheels whose lengths were multiplied by `scale`: the radius of a sphere
+    /// tester scales with them; a ray or cylinder tester has no length of its own.
+    pub(super) fn scaled(self, scale: f32) -> Self {
+        match self {
+            Self::CastSphere {
+                object_layer,
+                radius,
+                up,
+                max_slope_angle,
+            } => Self::CastSphere {
+                object_layer,
+                radius: radius * scale,
+                up,
+                max_slope_angle,
+            },
+            ray_or_cylinder => ray_or_cylinder,
+        }
+    }
+
     /// Checks the tester against the world's layers and the wheels it serves.
     pub(crate) fn validate(
         &self,

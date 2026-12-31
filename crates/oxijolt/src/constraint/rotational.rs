@@ -55,8 +55,10 @@ impl sealed::Settings for HingeConstraintSettings {
         HingeConstraintSettings::validate(self)
     }
 
-    fn springs(&self) -> Vec<SpringSettings> {
-        HingeConstraintSettings::springs(self).collect()
+    /// The limits spring; the motor's spring is checked when the motor drives to a position,
+    /// and a new constraint's motor is off.
+    fn springs(&self) -> Vec<(sealed::Part, SpringSettings)> {
+        vec![(sealed::Part::Rotation, self.limits_spring)]
     }
 
     fn anchors(&self) -> Option<[sealed::Anchor; 2]> {
@@ -157,12 +159,35 @@ impl ConstraintRef<'_, HingeConstraint> {
 
 impl ConstraintMut<'_, HingeConstraint> {
     /// Switches the motor and wakes the constraint's bodies.
-    pub fn set_motor_state(&mut self, state: MotorState) {
+    ///
+    /// Fails, changing nothing, with [`ConstraintError::InvalidValue`] when the motor is to
+    /// drive to a position and its spring does not fit the bodies' effective inertia: the
+    /// motor's spring is checked when it can take effect, see
+    /// [`PhysicsWorld::create_constraint`](crate::PhysicsWorld::create_constraint).
+    pub fn set_motor_state(&mut self, state: MotorState) -> Result<(), ConstraintError> {
+        if state.is_position() {
+            self.check_position_motor_spring(self.motor_spring())?;
+        }
         // SAFETY: the world is borrowed mutably through this view and owns the constraint; no
         // step runs. Jolt asserts valid motor settings for a running motor: every setting stored
         // was validated.
         unsafe { JPH_HingeConstraint_SetMotorState(self.ptr(), state.to_jph()) };
         self.wake_bodies();
+        Ok(())
+    }
+
+    /// The motor's current spring.
+    fn motor_spring(&self) -> SpringSettings {
+        let mut motor = MotorSettings::default().to_jph();
+        // SAFETY: as in `set_motor_state`; the getter fills the live local from a member.
+        unsafe { JPH_HingeConstraint_GetMotorSettings(self.ptr(), &mut motor) };
+        MotorSettings::from_jph(motor).spring
+    }
+
+    /// The motor's current state.
+    fn current_motor_state(&self) -> MotorState {
+        // SAFETY: as in `set_motor_state`; the getter reads a member.
+        MotorState::from_jph(unsafe { JPH_HingeConstraint_GetMotorState(self.ptr()) })
     }
 
     /// Sets the angle a position motor drives to, radians in `[-π, π]`; Jolt clamps it to the
@@ -189,12 +214,18 @@ impl ConstraintMut<'_, HingeConstraint> {
         Ok(())
     }
 
-    /// Replaces the motor settings, checked as at creation and bounded through the bodies'
-    /// effective mass. Wakes the constraint's bodies.
+    /// Replaces the motor settings, checked as at creation. While the motor drives to a
+    /// position its spring is bounded through the bodies' effective inertia; otherwise it is
+    /// checked when the motor is switched to a position. Wakes the constraint's bodies.
     /// Not part of [`WorldState`](crate::WorldState):
-    /// [`PhysicsWorld::restore_state`](crate::PhysicsWorld::restore_state) does not undo it.
+    /// [`PhysicsWorld::restore_state`](crate::PhysicsWorld::restore_state) does not undo it, so
+    /// replacing a spring that fits by one that does not makes earlier states unrestorable
+    /// ([`StateError::WorldChanged`](crate::StateError::WorldChanged)): restored, a position
+    /// motor would run it.
     pub fn set_motor_settings(&mut self, motor: MotorSettings) -> Result<(), ConstraintError> {
-        check_motor(motor, self.effective_mass_bound())?;
+        motor.validate().map_err(ConstraintError::InvalidValue)?;
+        let (old, state) = (self.motor_spring(), self.current_motor_state());
+        self.admit_rotation_motor_spring(old, motor.spring, state)?;
         let mut motor = motor.to_jph();
         // SAFETY: as in `set_motor_state`; `motor` is a live local that joltc copies.
         unsafe { JPH_HingeConstraint_SetMotorSettings(self.ptr(), &mut motor) };
@@ -220,7 +251,7 @@ impl ConstraintMut<'_, HingeConstraint> {
     /// Not part of [`WorldState`](crate::WorldState):
     /// [`PhysicsWorld::restore_state`](crate::PhysicsWorld::restore_state) does not undo it.
     pub fn set_limits_spring(&mut self, spring: SpringSettings) -> Result<(), ConstraintError> {
-        check_spring(spring, self.effective_mass_bound())?;
+        check_spring(spring, self.effective_mass_bound(sealed::Part::Rotation))?;
         // SAFETY: as in `set_motor_state`.
         let (min, max) = unsafe {
             (
@@ -363,7 +394,7 @@ impl sealed::Settings for ConeConstraintSettings {
         validate_half_cone_angle(self.half_cone_angle)
     }
 
-    fn springs(&self) -> Vec<SpringSettings> {
+    fn springs(&self) -> Vec<(sealed::Part, SpringSettings)> {
         Vec::new()
     }
 
@@ -438,8 +469,10 @@ impl sealed::Settings for SwingTwistConstraintSettings {
         SwingTwistConstraintSettings::validate(self)
     }
 
-    fn springs(&self) -> Vec<SpringSettings> {
-        SwingTwistConstraintSettings::springs(self).collect()
+    /// None: both motors drive rotations, whose springs are checked when a motor drives to a
+    /// position, and a new constraint's motors are off.
+    fn springs(&self) -> Vec<(sealed::Part, SpringSettings)> {
+        Vec::new()
     }
 
     fn anchors(&self) -> Option<[sealed::Anchor; 2]> {
@@ -520,7 +553,9 @@ impl ConstraintRef<'_, SwingTwistConstraint> {
         Vec3::from_jph(value)
     }
 
-    /// The swing half angles about the normal and the plane axis, radians.
+    /// The swing half angles, radians: `normal` toward the normal axis (a rotation about the plane
+    /// axis) and `plane` toward the plane axis (a rotation about the normal axis); see
+    /// [`SwingTwistConstraintSettings::half_cone_angles`](crate::SwingTwistConstraintSettings::half_cone_angles).
     pub fn half_cone_angles(&self) -> (f32, f32) {
         // SAFETY: as in `swing_motor_state`; Jolt's getters are const member reads, joltc
         // declares the handle of the first one mutable.
@@ -589,19 +624,48 @@ impl ConstraintRef<'_, SwingTwistConstraint> {
 
 impl ConstraintMut<'_, SwingTwistConstraint> {
     /// Switches the swing motor and wakes the constraint's bodies.
-    pub fn set_swing_motor_state(&mut self, state: MotorState) {
+    ///
+    /// Fails, changing nothing, with [`ConstraintError::InvalidValue`] when the motor is to
+    /// drive to a position and its spring does not fit the bodies' effective inertia, as
+    /// [`ConstraintMut::<HingeConstraint>::set_motor_state`] does.
+    pub fn set_swing_motor_state(&mut self, state: MotorState) -> Result<(), ConstraintError> {
+        if state.is_position() {
+            self.check_position_motor_spring(self.swing_motor().spring)?;
+        }
         // SAFETY: the world is borrowed mutably through this view and owns the constraint; no
         // step runs. Jolt asserts valid motor settings for a running motor: every setting stored
         // was validated.
         unsafe { JPH_SwingTwistConstraint_SetSwingMotorState(self.ptr(), state.to_jph()) };
         self.wake_bodies();
+        Ok(())
     }
 
-    /// Switches the twist motor and wakes the constraint's bodies.
-    pub fn set_twist_motor_state(&mut self, state: MotorState) {
+    /// Switches the twist motor and wakes the constraint's bodies; fails as
+    /// [`set_swing_motor_state`](Self::set_swing_motor_state) does.
+    pub fn set_twist_motor_state(&mut self, state: MotorState) -> Result<(), ConstraintError> {
+        if state.is_position() {
+            self.check_position_motor_spring(self.twist_motor().spring)?;
+        }
         // SAFETY: as in `set_swing_motor_state`.
         unsafe { JPH_SwingTwistConstraint_SetTwistMotorState(self.ptr(), state.to_jph()) };
         self.wake_bodies();
+        Ok(())
+    }
+
+    /// The swing motor's current settings.
+    fn swing_motor(&self) -> MotorSettings {
+        let mut motor = MotorSettings::default().to_jph();
+        // SAFETY: as in `set_swing_motor_state`; the getter fills the live local from a member.
+        unsafe { JPH_SwingTwistConstraint_GetSwingMotorSettings(self.ptr(), &mut motor) };
+        MotorSettings::from_jph(motor)
+    }
+
+    /// The twist motor's current settings.
+    fn twist_motor(&self) -> MotorSettings {
+        let mut motor = MotorSettings::default().to_jph();
+        // SAFETY: as in `swing_motor`.
+        unsafe { JPH_SwingTwistConstraint_GetTwistMotorSettings(self.ptr(), &mut motor) };
+        MotorSettings::from_jph(motor)
     }
 
     /// Sets the orientation position motors drive to: body 2's constraint frame relative to body
@@ -630,15 +694,22 @@ impl ConstraintMut<'_, SwingTwistConstraint> {
         Ok(())
     }
 
-    /// Replaces the swing motor settings, checked as at creation and bounded through the
-    /// bodies' effective mass. Wakes the constraint's bodies.
+    /// Replaces the swing motor settings, checked as at creation; the spring is bounded through
+    /// the bodies' effective inertia while the motor drives to a position and otherwise when it
+    /// is switched to one, and replacing a spring that fits by one that does not makes earlier
+    /// states unrestorable, as [`ConstraintMut::<HingeConstraint>::set_motor_settings`] does.
+    /// Wakes the constraint's bodies.
     /// Not part of [`WorldState`](crate::WorldState):
     /// [`PhysicsWorld::restore_state`](crate::PhysicsWorld::restore_state) does not undo it.
     pub fn set_swing_motor_settings(
         &mut self,
         motor: MotorSettings,
     ) -> Result<(), ConstraintError> {
-        check_motor(motor, self.effective_mass_bound())?;
+        motor.validate().map_err(ConstraintError::InvalidValue)?;
+        // SAFETY: as in `set_swing_motor_state`; the getter reads a member.
+        let state = unsafe { JPH_SwingTwistConstraint_GetSwingMotorState(self.ptr()) };
+        let old = self.swing_motor().spring;
+        self.admit_rotation_motor_spring(old, motor.spring, MotorState::from_jph(state))?;
         let motor = motor.to_jph();
         // SAFETY: as in `set_swing_motor_state`; `motor` is a live local that joltc copies.
         unsafe { JPH_SwingTwistConstraint_SetSwingMotorSettings(self.ptr(), &motor) };
@@ -646,15 +717,20 @@ impl ConstraintMut<'_, SwingTwistConstraint> {
         Ok(())
     }
 
-    /// Replaces the twist motor settings, checked as at creation and bounded through the
-    /// bodies' effective mass. Wakes the constraint's bodies.
+    /// Replaces the twist motor settings, checked as
+    /// [`set_swing_motor_settings`](Self::set_swing_motor_settings) checks the swing motor's.
+    /// Wakes the constraint's bodies.
     /// Not part of [`WorldState`](crate::WorldState):
     /// [`PhysicsWorld::restore_state`](crate::PhysicsWorld::restore_state) does not undo it.
     pub fn set_twist_motor_settings(
         &mut self,
         motor: MotorSettings,
     ) -> Result<(), ConstraintError> {
-        check_motor(motor, self.effective_mass_bound())?;
+        motor.validate().map_err(ConstraintError::InvalidValue)?;
+        // SAFETY: as in `set_swing_motor_state`; the getter reads a member.
+        let state = unsafe { JPH_SwingTwistConstraint_GetTwistMotorState(self.ptr()) };
+        let old = self.twist_motor().spring;
+        self.admit_rotation_motor_spring(old, motor.spring, MotorState::from_jph(state))?;
         let motor = motor.to_jph();
         // SAFETY: as in `set_swing_motor_settings`.
         unsafe { JPH_SwingTwistConstraint_SetTwistMotorSettings(self.ptr(), &motor) };
@@ -680,8 +756,18 @@ impl sealed::Settings for SixDofConstraintSettings {
         SixDofConstraintSettings::validate(self)
     }
 
-    fn springs(&self) -> Vec<SpringSettings> {
-        SixDofConstraintSettings::springs(self).collect()
+    fn springs(&self) -> Vec<(sealed::Part, SpringSettings)> {
+        let limits = self.limits_springs[..3]
+            .iter()
+            .map(|&spring| (sealed::Part::Translation, spring));
+        // A rotation motor's spring is checked when the motor drives to a position, and a new
+        // constraint's motors are off.
+        let motors = SixDofConstraintAxis::ALL
+            .into_iter()
+            .zip(self.motors)
+            .filter(|(axis, _)| axis.part() == sealed::Part::Translation)
+            .map(|(axis, motor)| (axis.part(), motor.spring));
+        limits.chain(motors).collect()
     }
 
     fn anchors(&self) -> Option<[sealed::Anchor; 2]> {
@@ -807,20 +893,70 @@ impl ConstraintRef<'_, SixDofConstraint> {
         unsafe { JPH_SixDOFConstraint_GetTotalLambdaMotorRotation(self.ptr(), &mut value) };
         Vec3::from_jph(value)
     }
+    /// Force (N) or torque (N·m) friction applies along `axis` while its motor is off.
+    pub fn max_friction(&self, axis: SixDofConstraintAxis) -> f32 {
+        // SAFETY: the caller borrows the world that owns the constraint; the getter reads a
+        // member.
+        unsafe { JPH_SixDOFConstraint_GetMaxFriction(self.ptr(), axis.to_jph()) }
+    }
 }
 
 impl ConstraintMut<'_, SixDofConstraint> {
+    /// Sets the force (N) or torque (N·m) friction applies along `axis` while its motor is
+    /// off, finite and at least 0, as
+    /// [`SixDofConstraintSettings::max_friction`](crate::SixDofConstraintSettings::max_friction)
+    /// does at creation. Wakes the constraint's bodies.
+    /// Not part of [`WorldState`](crate::WorldState):
+    /// [`PhysicsWorld::restore_state`](crate::PhysicsWorld::restore_state) does not undo it.
+    pub fn set_max_friction(
+        &mut self,
+        axis: SixDofConstraintAxis,
+        friction: f32,
+    ) -> Result<(), ConstraintError> {
+        check_friction(friction)?;
+        // SAFETY: as in `set_motor_state`.
+        unsafe { JPH_SixDOFConstraint_SetMaxFriction(self.ptr(), axis.to_jph(), friction) };
+        self.wake_bodies();
+        Ok(())
+    }
+
     /// Switches the motor of `axis` and wakes the constraint's bodies.
-    pub fn set_motor_state(&mut self, axis: SixDofConstraintAxis, state: MotorState) {
+    ///
+    /// Fails, changing nothing, with [`ConstraintError::InvalidValue`] when a rotation axis's
+    /// motor is to drive to a position and its spring does not fit the bodies' effective
+    /// inertia, as [`ConstraintMut::<HingeConstraint>::set_motor_state`] does. Translation
+    /// motors' springs were checked when they were set.
+    pub fn set_motor_state(
+        &mut self,
+        axis: SixDofConstraintAxis,
+        state: MotorState,
+    ) -> Result<(), ConstraintError> {
+        if state.is_position() && axis.part() == sealed::Part::Rotation {
+            self.check_position_motor_spring(self.motor(axis).spring)?;
+        }
         // SAFETY: the world is borrowed mutably through this view and owns the constraint; no
         // step runs. Jolt asserts valid motor settings for a running motor: every setting stored
         // was validated.
         unsafe { JPH_SixDOFConstraint_SetMotorState(self.ptr(), axis.to_jph(), state.to_jph()) };
         self.wake_bodies();
+        Ok(())
     }
 
-    /// Replaces the motor settings of `axis`, checked as at creation and bounded through the
-    /// bodies' effective mass. Wakes the constraint's bodies.
+    /// The current motor settings of `axis`.
+    fn motor(&self, axis: SixDofConstraintAxis) -> MotorSettings {
+        let mut motor = MotorSettings::default().to_jph();
+        // SAFETY: as in `set_motor_state`; the getter fills the live local from a member of a
+        // valid axis.
+        unsafe { JPH_SixDOFConstraint_GetMotorSettings(self.ptr(), axis.to_jph(), &mut motor) };
+        MotorSettings::from_jph(motor)
+    }
+
+    /// Replaces the motor settings of `axis`, checked as at creation. A translation motor's
+    /// spring is bounded through the bodies' effective mass; a rotation motor's through their
+    /// effective inertia while it drives to a position and otherwise when it is switched to one,
+    /// and replacing such a spring that fits by one that does not makes earlier states
+    /// unrestorable, as [`ConstraintMut::<HingeConstraint>::set_motor_settings`] does. Wakes the
+    /// constraint's bodies.
     /// Not part of [`WorldState`](crate::WorldState):
     /// [`PhysicsWorld::restore_state`](crate::PhysicsWorld::restore_state) does not undo it.
     pub fn set_motor_settings(
@@ -828,7 +964,15 @@ impl ConstraintMut<'_, SixDofConstraint> {
         axis: SixDofConstraintAxis,
         motor: MotorSettings,
     ) -> Result<(), ConstraintError> {
-        check_motor(motor, self.effective_mass_bound())?;
+        if axis.part() == sealed::Part::Translation {
+            check_motor(motor, self.effective_mass_bound(axis.part()))?;
+        } else {
+            motor.validate().map_err(ConstraintError::InvalidValue)?;
+            // SAFETY: as in `set_motor_state`; the getter reads a member of a valid axis.
+            let state = unsafe { JPH_SixDOFConstraint_GetMotorState(self.ptr(), axis.to_jph()) };
+            let old = self.motor(axis).spring;
+            self.admit_rotation_motor_spring(old, motor.spring, MotorState::from_jph(state))?;
+        }
         let motor = motor.to_jph();
         // SAFETY: as in `set_motor_state`; `motor` is a live local that joltc copies.
         unsafe { JPH_SixDOFConstraint_SetMotorSettings(self.ptr(), axis.to_jph(), &motor) };

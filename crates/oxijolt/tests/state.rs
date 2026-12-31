@@ -57,7 +57,7 @@ impl Scene {
             .unwrap();
         let mut motor = world.constraint_mut(hinge).unwrap();
         motor.set_target_angular_velocity(1.0).unwrap();
-        motor.set_motor_state(MotorState::Velocity);
+        motor.set_motor_state(MotorState::Velocity).unwrap();
 
         let (chassis, car) = add_car(
             &mut world,
@@ -339,7 +339,7 @@ fn restore_undoes_saved_constraint_targets() {
     let mut motor = scene.world.constraint_mut(scene.hinge).unwrap();
     motor.set_target_angle(0.7).unwrap();
     motor.set_target_angular_velocity(-2.0).unwrap();
-    motor.set_motor_state(MotorState::Position);
+    motor.set_motor_state(MotorState::Position).unwrap();
     scene.run(5);
 
     scene.restore(&saved);

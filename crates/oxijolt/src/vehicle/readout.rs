@@ -257,6 +257,14 @@ impl<K: VehicleKind> VehicleRef<'_, K> {
         unsafe { JPH_VehicleTransmission_GetCurrentGear(transmission) }
     }
 
+    /// Clutch friction, from 0 (disengaged) to 1 (engaged): the share of the engine's torque
+    /// that reaches the wheels or tracks.
+    pub fn clutch_friction(&self) -> f32 {
+        let (_, transmission) = engine_and_transmission(self.entry);
+        // SAFETY: as in `current_gear`.
+        unsafe { JPH_VehicleTransmission_GetClutchFriction(transmission) }
+    }
+
     /// The collision tester the wheels use.
     pub fn collision_tester(&self) -> VehicleCollisionTester {
         self.entry.collision_tester

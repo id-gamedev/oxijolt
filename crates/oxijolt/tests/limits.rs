@@ -120,25 +120,43 @@ fn world_gravity_is_bounded_by_max_acceleration() {
 }
 
 #[test]
-fn rebase_translation_is_bounded_by_twice_the_frame() {
+fn rebase_translation_needs_only_be_finite() {
     let mut world = empty_world();
     let id = world
         .create_body(&sphere(), &BodySettings::new_dynamic())
         .unwrap();
-    let span = 2.0 * limits::MAX_POSITION;
-    // The translation is bounded; the resulting position is only checked to be finite.
+    // One rebase may cross any number of frames: a floating origin that jumps far moves in one
+    // call. The resulting position is only checked to be finite.
+    let far = 1.0e6 * limits::MAX_POSITION;
     world
-        .rebase(&[id], Quat::IDENTITY, RVec3::new(span, 0.0, 0.0))
+        .rebase(&[id], Quat::IDENTITY, RVec3::new(far, 0.0, 0.0))
+        .unwrap();
+    assert_eq!(world.body(id).unwrap().position().x, far);
+    world
+        .rebase(&[id], Quat::IDENTITY, RVec3::new(-far, 0.0, 0.0))
         .unwrap();
     let before = body_bits(&world, id);
-    for translation in real_on_axes(span.next_up()) {
-        assert!(body_invalid(world.rebase(
-            &[id],
-            Quat::IDENTITY,
-            translation
-        )));
-        assert_eq!(body_bits(&world, id), before);
+    for bad in [Real::INFINITY, Real::NEG_INFINITY, Real::NAN] {
+        for translation in real_on_axes(bad) {
+            assert!(body_invalid(world.rebase(
+                &[id],
+                Quat::IDENTITY,
+                translation
+            )));
+            assert_eq!(body_bits(&world, id), before);
+        }
     }
+    // A translation whose result overflows is refused too.
+    world
+        .rebase(&[id], Quat::IDENTITY, RVec3::new(Real::MAX, 0.0, 0.0))
+        .unwrap();
+    let before = body_bits(&world, id);
+    assert!(body_invalid(world.rebase(
+        &[id],
+        Quat::IDENTITY,
+        RVec3::new(Real::MAX, 0.0, 0.0)
+    )));
+    assert_eq!(body_bits(&world, id), before);
 }
 
 #[test]
@@ -235,10 +253,10 @@ fn body_setters_are_bounded_and_rejection_changes_nothing() {
         body.set_position_and_rotation(p, Quat::IDENTITY, Activation::DontActivate)
             .unwrap();
     }
-    for v in on_axes(limits::MAX_LINEAR_VELOCITY) {
+    for v in on_axes(limits::MAX_BODY_LINEAR_VELOCITY) {
         body.set_linear_velocity(v).unwrap();
     }
-    for v in on_axes(limits::MAX_ANGULAR_VELOCITY) {
+    for v in on_axes(limits::MAX_BODY_ANGULAR_VELOCITY) {
         body.set_angular_velocity(v).unwrap();
     }
     let before = body_bits(&world, id);
@@ -251,10 +269,10 @@ fn body_setters_are_bounded_and_rejection_changes_nothing() {
             Activation::DontActivate
         )));
     }
-    for v in on_axes(limits::MAX_LINEAR_VELOCITY.next_up()) {
+    for v in on_axes(limits::MAX_BODY_LINEAR_VELOCITY.next_up()) {
         assert!(body_invalid(body.set_linear_velocity(v)));
     }
-    for v in on_axes(limits::MAX_ANGULAR_VELOCITY.next_up()) {
+    for v in on_axes(limits::MAX_BODY_ANGULAR_VELOCITY.next_up()) {
         assert!(body_invalid(body.set_angular_velocity(v)));
     }
     assert_eq!(body_bits(&world, id), before);
@@ -1331,12 +1349,21 @@ fn constraint_invalid(result: Result<impl Sized, ConstraintError>) -> bool {
     matches!(result, Err(ConstraintError::InvalidValue(_)))
 }
 
-#[test]
-fn world_constraint_springs_are_bounded_by_the_bodies_effective_mass() {
-    // A sphere's largest principal moment, 0.1 m for a radius of 0.5 m, is below its mass, so
-    // the bound is the mass as Jolt stores it: 1 / (1 / m) with the inverse in f32.
-    let mass = limits::MAX_MASS;
-    let bound = 1.0 / f64::from(1.0 / mass);
+/// The bounds of the effective mass of a translation part and of the effective inertia of a
+/// rotation part that a dynamic sphere of `mass` gives a world constraint: its mass and its
+/// largest principal moment, as Jolt stores them, `1 / (1 / m)` with the inverse in `f32`.
+fn sphere_bounds(mass: f32) -> (f64, f64) {
+    let mut world = empty_world();
+    let body = world
+        .create_body(&sphere(), &BodySettings::new_dynamic().mass(mass))
+        .unwrap();
+    let inverse = world.body(body).unwrap().inverse_inertia().unwrap();
+    let smallest = inverse[0][0].min(inverse[1][1]).min(inverse[2][2]);
+    (1.0 / f64::from(1.0 / mass), 1.0 / f64::from(smallest))
+}
+
+/// The largest frequency whose frequency-mode spring fits `bound`.
+fn edge_frequency(bound: f64) -> f32 {
     let fits = |frequency: f32| {
         let omega = 2.0 * std::f64::consts::PI * f64::from(frequency);
         bound * omega * omega <= f64::from(limits::MAX_SPRING_COEFFICIENT)
@@ -1349,20 +1376,40 @@ fn world_constraint_springs_are_bounded_by_the_bodies_effective_mass() {
     while fits(frequency.next_up()) {
         frequency = frequency.next_up();
     }
+    frequency
+}
+
+#[test]
+fn world_constraint_springs_are_bounded_by_the_bodies_effective_mass() {
+    // The hinge's motor and limits drive rotation parts, bounded by the sphere's largest
+    // principal moment, 0.1 m for a radius of 0.5 m; the distance constraint's spring drives a
+    // translation part, bounded by its mass. The motor's spring only matters while the motor
+    // drives to a position, so it is checked then.
+    let mass = limits::MAX_MASS;
+    let (translation, rotation) = sphere_bounds(mass);
+    let frequency = edge_frequency(rotation);
     let spring = |frequency| SpringSettings::FrequencyAndDamping {
         frequency,
         damping: 0.0,
     };
     let motor = |frequency| MotorSettings::default().spring(spring(frequency));
 
-    let (_, _, accepted) = hinged_sphere(mass, z_hinge().motor(motor(frequency)));
-    assert!(accepted.is_ok());
-    let (_, _, rejected) = hinged_sphere(mass, z_hinge().motor(motor(frequency.next_up())));
-    assert!(constraint_invalid(rejected));
+    let (mut world, _, accepted) = hinged_sphere(mass, z_hinge().motor(motor(frequency)));
+    let mut hinge = world.constraint_mut(accepted.unwrap()).unwrap();
+    assert!(hinge.set_motor_state(MotorState::Position).is_ok());
+    let (mut world, _, unchecked) =
+        hinged_sphere(mass, z_hinge().motor(motor(frequency.next_up())));
+    let mut hinge = world.constraint_mut(unchecked.unwrap()).unwrap();
+    assert!(hinge.set_motor_state(MotorState::Velocity).is_ok());
+    assert!(constraint_invalid(
+        hinge.set_motor_state(MotorState::Position)
+    ));
 
     let (mut world, _, hinge) = hinged_sphere(mass, z_hinge());
     let mut hinge = world.constraint_mut(hinge.unwrap()).unwrap();
+    assert!(hinge.set_motor_settings(motor(frequency.next_up())).is_ok());
     assert!(hinge.set_motor_settings(motor(frequency)).is_ok());
+    assert!(hinge.set_motor_state(MotorState::Position).is_ok());
     assert!(constraint_invalid(
         hinge.set_motor_settings(motor(frequency.next_up()))
     ));
@@ -1393,10 +1440,82 @@ fn world_constraint_springs_are_bounded_by_the_bodies_effective_mass() {
     let rod = DistanceConstraintSettings::new(RVec3::new(3.0, 0.0, 0.0), RVec3::ZERO);
     let rod = world.create_constraint(anchor, body, &rod).unwrap();
     let mut rod = world.constraint_mut(rod).unwrap();
+    let frequency = edge_frequency(translation);
     assert!(rod.set_limits_spring(spring(frequency)).is_ok());
     assert!(constraint_invalid(
         rod.set_limits_spring(spring(frequency.next_up()))
     ));
+}
+
+#[test]
+fn a_shape_change_keeps_every_spring_within_the_new_effective_mass_bound() {
+    let spring = |frequency| SpringSettings::FrequencyAndDamping {
+        frequency,
+        damping: 0.0,
+    };
+    let motor = |frequency| MotorSettings::default().spring(spring(frequency));
+    let invalid = |result: Result<(), BodyError>| matches!(result, Err(BodyError::InvalidValue(_)));
+
+    // A hinge motor driving to a position at the edge of a 1 kg sphere's rotation bound: a
+    // heavier sphere would give it too stiff a spring, a lighter one leaves room for a stiffer
+    // motor.
+    let (_, rotation) = sphere_bounds(1.0);
+    let edge = edge_frequency(rotation);
+    let (mut world, body, hinge) = hinged_sphere(1.0, z_hinge().motor(motor(edge)));
+    let hinge = hinge.unwrap();
+    world
+        .constraint_mut(hinge)
+        .unwrap()
+        .set_motor_state(MotorState::Position)
+        .unwrap();
+    let heavier = world
+        .body_mut(body)
+        .unwrap()
+        .check_shape(&sphere(), Some(2.0));
+    assert!(invalid(heavier), "{heavier:?}");
+    let refused =
+        world
+            .body_mut(body)
+            .unwrap()
+            .set_shape(&sphere(), Some(2.0), Activation::Activate);
+    assert!(invalid(refused), "{refused:?}");
+    assert_eq!(world.body(body).unwrap().mass(), Some(1.0));
+    world
+        .body_mut(body)
+        .unwrap()
+        .set_shape(&sphere(), Some(0.5), Activation::Activate)
+        .unwrap();
+    let lighter = edge_frequency(sphere_bounds(0.5).1);
+    assert!(lighter > edge);
+    let mut joint = world.constraint_mut(hinge).unwrap();
+    assert!(joint.set_motor_settings(motor(lighter)).is_ok());
+    assert!(constraint_invalid(
+        joint.set_motor_settings(motor(lighter.next_up()))
+    ));
+
+    // A distance spring at the edge of the sphere's mass bound.
+    let (mut world, body, _) = hinged_sphere(1.0, z_hinge());
+    let anchor = world
+        .create_body(
+            &sphere(),
+            &BodySettings::new_static().position(RVec3::new(3.0, 0.0, 0.0)),
+        )
+        .unwrap();
+    let (translation, _) = sphere_bounds(1.0);
+    let rod = DistanceConstraintSettings::new(RVec3::new(3.0, 0.0, 0.0), RVec3::ZERO)
+        .limits_spring(spring(edge_frequency(translation)));
+    world.create_constraint(anchor, body, &rod).unwrap();
+    let refused =
+        world
+            .body_mut(body)
+            .unwrap()
+            .set_shape(&sphere(), Some(1.5), Activation::Activate);
+    assert!(invalid(refused), "{refused:?}");
+    assert!(world
+        .body_mut(body)
+        .unwrap()
+        .set_shape(&sphere(), Some(1.0), Activation::Activate)
+        .is_ok());
 }
 
 #[test]
@@ -1674,31 +1793,22 @@ fn slider_cone_swing_twist_and_six_dof_targets_are_bounded() {
 #[test]
 fn slider_swing_twist_and_six_dof_motor_springs_are_bounded() {
     // As in `world_constraint_springs_are_bounded_by_the_bodies_effective_mass`, for the motor
-    // setters of the other driven kinds.
+    // setters of the other driven kinds: translation motors by the mass, rotation motors by
+    // the largest principal moment once they drive to a position.
     let mass = limits::MAX_MASS;
-    let bound = 1.0 / f64::from(1.0 / mass);
-    let fits = |frequency: f32| {
-        let omega = 2.0 * std::f64::consts::PI * f64::from(frequency);
-        bound * omega * omega <= f64::from(limits::MAX_SPRING_COEFFICIENT)
-    };
-    let mut frequency = ((f64::from(limits::MAX_SPRING_COEFFICIENT) / bound).sqrt()
-        / (2.0 * std::f64::consts::PI)) as f32;
-    while !fits(frequency) {
-        frequency = frequency.next_down();
-    }
-    while fits(frequency.next_up()) {
-        frequency = frequency.next_up();
-    }
+    let (translation, rotation) = sphere_bounds(mass);
     let motor = |frequency| {
         MotorSettings::default().spring(SpringSettings::FrequencyAndDamping {
             frequency,
             damping: 0.0,
         })
     };
-    let check = |set: &mut dyn FnMut(MotorSettings) -> Result<(), ConstraintError>| {
+    let check = |bound: f64, set: &mut dyn FnMut(MotorSettings) -> Result<(), ConstraintError>| {
+        let frequency = edge_frequency(bound);
         assert!(set(motor(frequency)).is_ok());
         assert!(constraint_invalid(set(motor(frequency.next_up()))));
     };
+    let frequency = edge_frequency(translation);
 
     let slider = SliderConstraintSettings::new(RVec3::ZERO, AXIS_X, AXIS_Y);
     assert!(joined_sphere(mass, &slider.clone().motor(motor(frequency)))
@@ -1709,21 +1819,53 @@ fn slider_swing_twist_and_six_dof_motor_springs_are_bounded() {
     ));
     let (mut world, _, id) = joined_sphere(mass, &slider);
     let mut slider = world.constraint_mut(id.unwrap()).unwrap();
-    check(&mut |m| slider.set_motor_settings(m));
+    check(translation, &mut |m| slider.set_motor_settings(m));
+
+    // A rotation motor takes any valid spring while it does not drive to a position, and
+    // refuses to drive to one under a spring too stiff for the body.
+    let rotation_edge = edge_frequency(rotation);
+    let position = MotorState::Position;
 
     let (mut world, _, id) = joined_sphere(mass, &SwingTwistConstraintSettings::default());
     let mut joint = world.constraint_mut(id.unwrap()).unwrap();
-    check(&mut |m| joint.set_swing_motor_settings(m));
-    check(&mut |m| joint.set_twist_motor_settings(m));
+    for state in [MotorState::Off, MotorState::Velocity] {
+        joint.set_swing_motor_state(state).unwrap();
+        joint.set_twist_motor_state(state).unwrap();
+        assert!(joint
+            .set_swing_motor_settings(motor(rotation_edge.next_up()))
+            .is_ok());
+        assert!(joint
+            .set_twist_motor_settings(motor(rotation_edge.next_up()))
+            .is_ok());
+    }
+    assert!(constraint_invalid(joint.set_swing_motor_state(position)));
+    assert!(constraint_invalid(joint.set_twist_motor_state(position)));
+    joint
+        .set_swing_motor_settings(motor(rotation_edge))
+        .unwrap();
+    joint
+        .set_twist_motor_settings(motor(rotation_edge))
+        .unwrap();
+    joint.set_swing_motor_state(position).unwrap();
+    joint.set_twist_motor_state(position).unwrap();
+    check(rotation, &mut |m| joint.set_swing_motor_settings(m));
+    check(rotation, &mut |m| joint.set_twist_motor_settings(m));
 
     let (mut world, _, id) = joined_sphere(mass, &SixDofConstraintSettings::default());
     let mut joint = world.constraint_mut(id.unwrap()).unwrap();
-    for axis in [
-        SixDofConstraintAxis::TranslationX,
-        SixDofConstraintAxis::RotationZ,
-    ] {
-        check(&mut |m| joint.set_motor_settings(axis, m));
-    }
+    check(translation, &mut |m| {
+        joint.set_motor_settings(SixDofConstraintAxis::TranslationX, m)
+    });
+    let axis = SixDofConstraintAxis::RotationZ;
+    assert!(joint
+        .set_motor_settings(axis, motor(rotation_edge.next_up()))
+        .is_ok());
+    assert!(constraint_invalid(joint.set_motor_state(axis, position)));
+    joint
+        .set_motor_settings(axis, motor(rotation_edge))
+        .unwrap();
+    joint.set_motor_state(axis, position).unwrap();
+    check(rotation, &mut |m| joint.set_motor_settings(axis, m));
 }
 
 #[test]

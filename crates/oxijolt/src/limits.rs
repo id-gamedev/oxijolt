@@ -73,6 +73,19 @@ pub const MAX_LINEAR_VELOCITY: f32 = 500.0;
 /// `BodyCreationSettings::mMaxAngularVelocity`, written as Jolt writes it so the `f32` bits match.
 pub const MAX_ANGULAR_VELOCITY: f32 = 0.25 * core::f32::consts::PI * 60.0;
 
+/// Largest maximum linear velocity a body may be given
+/// ([`BodySettings::max_linear_velocity`](crate::BodySettings::max_linear_velocity)), in m/s, and
+/// the largest linear velocity [`BodyMut::set_linear_velocity`](crate::BodyMut::set_linear_velocity)
+/// accepts. Far beyond what a game simulates (Mach 30), and small enough that a step's travel
+/// stays a small fraction of the frame.
+pub const MAX_BODY_LINEAR_VELOCITY: f32 = 10_000.0;
+
+/// Largest maximum angular velocity a body may be given
+/// ([`BodySettings::max_angular_velocity`](crate::BodySettings::max_angular_velocity)), in
+/// rad/s, and the largest angular velocity
+/// [`BodyMut::set_angular_velocity`](crate::BodyMut::set_angular_velocity) accepts.
+pub const MAX_BODY_ANGULAR_VELOCITY: f32 = 1_000.0;
+
 /// Largest length of a caller-given acceleration (world gravity, a character's or vehicle's
 /// gravity, the acceleration a body's added forces give it), in m/s²: about 5e8,
 /// [`MAX_LINEAR_VELOCITY`] over [`PhysicsWorld::MIN_DELTA_TIME`].
@@ -601,15 +614,8 @@ pub(crate) fn is_in_frame(position: RVec3) -> bool {
         .all(|c| c.abs() <= MAX_POSITION)
 }
 
-/// Whether every component of `displacement` is at most `2 * MAX_POSITION` in absolute value:
-/// the largest move between two positions in the frame.
-pub(crate) fn is_frame_displacement(displacement: RVec3) -> bool {
-    [displacement.x, displacement.y, displacement.z]
-        .iter()
-        .all(|c| c.abs() <= 2.0 * MAX_POSITION)
-}
-
-/// [`is_frame_displacement`] for an `f32` vector.
+/// Whether every component of `span` is at most `2 * MAX_POSITION` in absolute value: the
+/// largest move between two positions in the frame.
 pub(crate) fn is_frame_span(span: Vec3) -> bool {
     [span.x, span.y, span.z]
         .iter()
@@ -635,6 +641,55 @@ pub(crate) const LINEAR_VELOCITY_RULE: &str =
 /// Whether `velocity` is finite and Jolt's own length of it at most [`MAX_LINEAR_VELOCITY`].
 pub(crate) fn is_linear_velocity(velocity: Vec3) -> bool {
     velocity.is_finite() && jolt_length(velocity) <= MAX_LINEAR_VELOCITY
+}
+
+/// What a body's maximum linear velocity must satisfy ([`is_max_linear_velocity`]).
+pub(crate) const MAX_LINEAR_VELOCITY_RULE: &str =
+    "max linear velocity must be above 0 and at most limits::MAX_BODY_LINEAR_VELOCITY";
+
+/// Whether `value` is a usable maximum linear velocity of a body.
+pub(crate) fn is_max_linear_velocity(value: f32) -> bool {
+    value > 0.0 && value <= MAX_BODY_LINEAR_VELOCITY
+}
+
+/// What a body's maximum angular velocity must satisfy ([`is_max_angular_velocity`]).
+pub(crate) const MAX_ANGULAR_VELOCITY_RULE: &str =
+    "max angular velocity must be above 0 and at most limits::MAX_BODY_ANGULAR_VELOCITY";
+
+/// Whether `value` is a usable maximum angular velocity of a body.
+pub(crate) fn is_max_angular_velocity(value: f32) -> bool {
+    value > 0.0 && value <= MAX_BODY_ANGULAR_VELOCITY
+}
+
+/// What a body's initial linear velocity must satisfy: within the body's own maximum.
+pub(crate) const INITIAL_LINEAR_VELOCITY_RULE: &str =
+    "initial linear velocity must be finite and at most the body's max linear velocity long";
+
+/// What a body's initial angular velocity must satisfy: within the body's own maximum.
+pub(crate) const INITIAL_ANGULAR_VELOCITY_RULE: &str =
+    "initial angular velocity must be finite and at most the body's max angular velocity long";
+
+/// Whether `velocity` is finite and Jolt's own length of it at most `max`.
+pub(crate) fn is_velocity_within(velocity: Vec3, max: f32) -> bool {
+    velocity.is_finite() && jolt_length(velocity) <= max
+}
+
+/// What a velocity given to a live body must satisfy ([`is_body_linear_velocity`]).
+pub(crate) const BODY_LINEAR_VELOCITY_RULE: &str =
+    "linear velocity must be finite and at most limits::MAX_BODY_LINEAR_VELOCITY long";
+
+/// Whether `velocity` may be given to a live body, which Jolt then clamps to the body's maximum.
+pub(crate) fn is_body_linear_velocity(velocity: Vec3) -> bool {
+    is_velocity_within(velocity, MAX_BODY_LINEAR_VELOCITY)
+}
+
+/// What an angular velocity given to a live body must satisfy ([`is_body_angular_velocity`]).
+pub(crate) const BODY_ANGULAR_VELOCITY_RULE: &str =
+    "angular velocity must be finite and at most limits::MAX_BODY_ANGULAR_VELOCITY long";
+
+/// Whether `velocity` may be given to a live body, which Jolt then clamps to the body's maximum.
+pub(crate) fn is_body_angular_velocity(velocity: Vec3) -> bool {
+    is_velocity_within(velocity, MAX_BODY_ANGULAR_VELOCITY)
 }
 
 /// What a caller-given angular velocity must satisfy ([`is_angular_velocity`]).
@@ -930,6 +985,25 @@ pub(crate) fn lever_arm_ratio_within(
     let mut d = [inverse_inertia.x, inverse_inertia.y, inverse_inertia.z].map(f64::from);
     d.sort_by(f64::total_cmp);
     (d[1] + d[2]) * distance * distance / f64::from(inverse_mass)
+}
+
+/// An upper bound of the lever-arm ratio of the same body with a locked rotation axis at any
+/// point within `distance` of its centre of mass, for any rotation of the body: the sum of the
+/// three principal inverse inertias times `distance²`, over the inverse mass.
+///
+/// Jolt masks the locked world axes out of the rows and columns of the world-space inverse
+/// inertia `W` (`MotionProperties::GetInverseInertiaForRotation`), and
+/// `trace([r]× P W P [r]×ᵀ) <= |r|² trace(P W P) <= |r|² trace(W)`, which no rotation changes.
+pub(crate) fn masked_lever_arm_ratio_within(
+    inverse_mass: f32,
+    inverse_inertia: Vec3,
+    distance: f64,
+) -> f64 {
+    let trace: f64 = [inverse_inertia.x, inverse_inertia.y, inverse_inertia.z]
+        .into_iter()
+        .map(f64::from)
+        .sum();
+    trace * distance * distance / f64::from(inverse_mass)
 }
 
 /// Whether `ratio` is at most [`MAX_LEVER_ARM_RATIO`]; false for NaN.

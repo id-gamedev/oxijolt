@@ -700,3 +700,52 @@ fn successive_unequal_inertia_changes_cover_every_earlier_state() {
         assert_eq!(settings.track_speed_bound(&bound), bound, "step {step}");
     }
 }
+
+#[test]
+fn scaling_multiplies_every_wheel_length_and_keeps_the_tracks() {
+    let mut settings = tank();
+    settings.collision_tester = VehicleCollisionTester::cast_sphere(ObjectLayer::new(1), 0.2);
+    settings.left.wheels[1] = settings.left.wheels[1]
+        .clone()
+        .suspension_force_point(Some(Vec3::new(1.0, 0.1, 0.0)))
+        .suspension_preload_length(0.05)
+        .width(0.3);
+    let scale = 1.5;
+    let scaled = settings.scaled(scale).unwrap();
+    let wheels = |s: &TrackedVehicleSettings| -> Vec<TrackedWheelSettings> {
+        s.tracks()
+            .into_iter()
+            .flat_map(|t| t.wheels.clone())
+            .collect()
+    };
+    for (ours, original) in wheels(&scaled).iter().zip(&wheels(&settings)) {
+        let mut expected = original.base.clone();
+        let times = |v: Vec3| Vec3::new(v.x * scale, v.y * scale, v.z * scale);
+        expected.suspension_force_point = expected.suspension_force_point.map(times);
+        expected.position = times(expected.position);
+        expected.suspension_min_length *= scale;
+        expected.suspension_max_length *= scale;
+        expected.suspension_preload_length *= scale;
+        expected.radius *= scale;
+        expected.width *= scale;
+        assert_eq!(ours.base, expected);
+        assert_eq!(ours.longitudinal_friction, original.longitudinal_friction);
+        assert_eq!(ours.lateral_friction, original.lateral_friction);
+    }
+    assert_eq!(
+        scaled.collision_tester,
+        VehicleCollisionTester::cast_sphere(ObjectLayer::new(1), 0.2 * scale)
+    );
+    let mut unscaled = scaled.clone();
+    unscaled.left.wheels = settings.left.wheels.clone();
+    unscaled.right.wheels = settings.right.wheels.clone();
+    unscaled.collision_tester = settings.collision_tester;
+    assert_eq!(unscaled, settings);
+    assert_eq!(scaled.validate(LAYERS), Ok(()));
+    for scale in [0.0, -2.0, f32::NAN, f32::INFINITY] {
+        assert!(matches!(
+            settings.scaled(scale),
+            Err(VehicleError::InvalidValue(_))
+        ));
+    }
+}

@@ -21,8 +21,9 @@ impl PhysicsWorld {
     /// Creates a body from `shape` and adds it to the world. The body keeps its own reference
     /// to the shape, so `shape` may be dropped afterwards.
     ///
-    /// Fails with [`BodyError::InvalidValue`] when a setting is out of range, when a sensor's
-    /// shape is one that only static bodies may use, and, for a dynamic or kinematic body or a
+    /// Fails with [`BodyError::InvalidValue`] when a setting is out of range, when the shape of a
+    /// sensor or of a body with [`BodySettings::collide_kinematic_vs_non_dynamic`] is one that
+    /// only static bodies may use, and, for a dynamic or kinematic body or a
     /// static one that may move ([`BodySettings::allow_dynamic_or_kinematic`]), when:
     /// - the shape is one that only static bodies may use: a heightfield, or a compound or
     ///   decorated shape that contains one;
@@ -107,6 +108,7 @@ impl PhysicsWorld {
                 motion_type: settings.motion_type,
                 can_move: settings.can_move(),
                 sensor: settings.sensor,
+                collide_kinematic_vs_non_dynamic: settings.collide_kinematic_vs_non_dynamic,
                 mass: settings.mass,
             },
         )?;
@@ -269,7 +271,8 @@ impl PhysicsWorld {
         }
         // A constraint keeps pointers to its bodies and dereferences them on every step, and
         // its lever-arm, spring and dynamic-body checks used the bodies' motion types, masses
-        // and inertias at creation.
+        // and inertias at creation. Shape changes check those again
+        // (`BodyMut::check_shape_owner`).
         if self.is_constraint_body(id) {
             return Err(BodyError::UsedByConstraint(id));
         }

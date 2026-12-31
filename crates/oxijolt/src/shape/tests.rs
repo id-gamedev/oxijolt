@@ -596,3 +596,33 @@ fn height_field_ids_reach_exactly_32_bits() {
         })
     );
 }
+
+#[test]
+fn clones_share_one_jolt_shape_released_with_the_last_clone() {
+    let material = crate::PhysicsMaterial::new(7).unwrap();
+    let shape = Shape::new_sphere_with_material(0.5, &material).unwrap();
+    let held = material.reference_count();
+    let clone = shape.clone();
+    assert_eq!(clone.as_ptr(), shape.as_ptr());
+    drop(shape);
+    assert_eq!(
+        material.reference_count(),
+        held,
+        "the clone keeps the shape"
+    );
+    let mut world = crate::PhysicsWorld::new(crate::WorldSettings::default()).unwrap();
+    world
+        .create_body(&clone, &crate::BodySettings::new_dynamic())
+        .unwrap();
+    let in_thread = std::thread::spawn({
+        let clone = clone.clone();
+        move || clone.as_ptr() as usize
+    })
+    .join()
+    .unwrap();
+    assert_eq!(in_thread, clone.as_ptr() as usize);
+    drop(world);
+    drop(clone);
+    // The last clone released the shape, and the shape its material.
+    assert!(material.reference_count() < held);
+}

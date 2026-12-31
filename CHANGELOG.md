@@ -6,7 +6,95 @@ All notable changes to this fork. The format follows [Keep a Changelog](https://
 
 ### Added
 
+- `Shape` implements `Clone`. Clones share the one Jolt shape and its reference, counted on the
+  Rust side, so a cache can hand out built shapes without building them again; the Jolt
+  reference is released when the last clone is dropped.
+- `CharacterRef::active_contacts_into` reads a character's contacts into a caller's buffer, which
+  it clears first, so a game that reads them every frame reuses one allocation.
+- `BodySettings::collide_kinematic_vs_non_dynamic`, `BodyRef::collide_kinematic_vs_non_dynamic` and
+  `BodyMut::set_collide_kinematic_vs_non_dynamic` expose Jolt's `mCollideKinematicVsNonDynamic`:
+  a kinematic body makes contacts with static and kinematic bodies, which reach contact listeners
+  and events without a collision response. A body with the switch on refuses shapes that only
+  static bodies may use (`BodyError::InvalidValue`), at creation, when the switch is turned on and
+  in `set_shape`, so Jolt never meets a mesh-against-mesh pair.
+- `WheeledVehicleSettings::scaled`, `MotorcycleSettings::scaled` and `TrackedVehicleSettings::scaled`
+  return the settings of a vehicle whose chassis is scaled uniformly: every wheel length (attachment
+  point, suspension force point, suspension lengths, radius, width) and a sphere tester's radius are
+  multiplied by the scale, which must be finite and positive (`VehicleError::InvalidValue`
+  otherwise). Masses, inertias, torques, springs, friction and ratios stay; the vehicle creators
+  validate the result as any settings.
+- `BodySettings::max_linear_velocity` and `max_angular_velocity` set a body's own velocity
+  maxima (Jolt `mMaxLinearVelocity`, `mMaxAngularVelocity`), up to the new
+  `limits::MAX_BODY_LINEAR_VELOCITY` (10 000 m/s) and `limits::MAX_BODY_ANGULAR_VELOCITY`
+  (1 000 rad/s). A body's initial velocity is checked against its own maxima.
+- `ConstraintMut::<SixDofConstraint>::set_max_friction` and `ConstraintRef::max_friction`
+  change and read a six-DOF joint's friction per axis after creation.
+- `VehicleMut::clear_gravity` ends a vehicle's gravity override (Jolt
+  `VehicleConstraint::ResetGravityOverride`).
+- `PhysicsWorld::create_constraint` accepts bodies with locked axes (`BodySettings::allowed_dofs`)
+  instead of refusing them with `BodyError::RestrictedDofs`. The lever-arm check bounds a body with
+  a locked rotation in every orientation, and a constraint whose dynamic bodies all have a locked
+  rotation refuses non-zero frequency-mode springs on its rotation parts (the hinge limits spring,
+  and the spring of a hinge, swing-twist or six-DOF rotation motor that drives to a position);
+  use stiffness-mode springs there.
+- `PhysicsWorld::create_constraint` accepts ragdoll parts, so a part can be held to another body or
+  to another part. While such a constraint exists, `remove_ragdoll` and
+  `RagdollMut::set_motion_type` refuse the ragdoll with `RagdollError::Body(UsedByConstraint)`.
+- `VehicleMut::set_wheel_angular_velocity` (wheeled vehicles and motorcycles),
+  `set_wheel_rotation_angle`, `set_engine_rpm` and `set_gear` restore a vehicle's drivetrain state
+  after a rebuild (Jolt `Wheel::SetAngularVelocity`, `SetRotationAngle`,
+  `VehicleEngine::SetCurrentRPM`, `VehicleTransmission::Set`), and `VehicleRef::clutch_friction`
+  reads the clutch.
+- `BodyMut::set_shape`, `set_shape_waking_in` and `check_shape` accept kinematic and dynamic
+  bodies that constraints use, instead of refusing them with `BodyError::UsedByConstraint`. The
+  constraints keep their attachment points on the body (Jolt `Constraint::NotifyShapeChanged`).
+  For a dynamic body the lever-arm check of every such constraint and the effective mass bound of
+  its current frequency-mode springs and motors are checked again with the new mass properties,
+  refusing the shape with `BodyError::InvalidValue` when one fails; afterwards the constraints
+  bound spring changes by the new mass and inertia. A vehicle's chassis still refuses.
+- `BodyMut::set_shape_with_mass_and_inertia` and `check_shape_with_mass_and_inertia` change a
+  body's shape and give it a provided mass and inertia, checked as `BodySettings::mass_and_inertia`
+  is, instead of the new shape's own.
+- iOS: both crates build for `aarch64-apple-ios` (devices), `aarch64-apple-ios-sim` and
+  `x86_64-apple-ios` (the simulator), which share the `gnu` bindings. Jolt and joltc build from
+  source with Xcode's iPhoneOS or iPhoneSimulator SDK for the target's one architecture. The
+  CMake toolchain file `crates/oxijolt-sys/ios/ios.toolchain.cmake`, named per target in
+  `CMAKE_TOOLCHAIN_FILE_<target>`, also compiles them for the deployment target rustc links for
+  (`IPHONEOS_DEPLOYMENT_TARGET`) instead of joltc's iOS 11.0. The build script is unchanged, so
+  the release archives of the other targets still match. Releases have no iOS archives, and CI
+  builds no iOS target ([building.md](docs/building.md#ios)).
+
+### Changed
+
+- `ConstraintMut::<HingeConstraint>::set_motor_state`, `<SwingTwistConstraint>::set_swing_motor_state`
+  and `set_twist_motor_state`, and `<SixDofConstraint>::set_motor_state` return
+  `Result<(), ConstraintError>`. A rotation motor's spring is checked against the bodies'
+  effective inertia when the motor is switched to `MotorState::Position` and when the spring is
+  replaced while the motor drives to a position, instead of at creation and on every replacement,
+  so a constraint whose motor never drives to a position takes any valid spring (a 2D hinge with
+  default settings is accepted). Replacing such a spring that fits by one that does not makes
+  earlier world states unrestorable, since they hold motor states but not motor settings.
+
+- Frequency-mode springs of world constraints are bounded per part: those of translation parts by
+  the smallest mass of a dynamic body, those of rotation parts by the smallest largest principal
+  moment, instead of the largest of every dynamic body's mass and moment. Every spring accepted
+  before is still accepted.
+
+- `BodyMut::set_linear_velocity` and `set_angular_velocity` accept velocities up to the new
+  ceilings and Jolt clamps them to the body's maxima, instead of refusing anything above Jolt's
+  default maxima.
+
+- `PhysicsWorld::rebase` accepts any finite translation, so a floating origin that jumps far
+  moves in one call, instead of refusing translations above `2 * limits::MAX_POSITION` per axis.
+
 - `oxi-jolt` re-exports `oxijolt` under the Rust name `oxi_jolt` and forwards its Cargo features.
+
+### Fixed
+
+- The documentation of `SwingTwistConstraintSettings::half_cone_angles` and
+  `ConstraintRef::<SwingTwistConstraint>::half_cone_angles` had the two angles swapped: the normal
+  half angle bounds the swing toward the normal axis (`plane × twist`), a rotation about the plane
+  axis, and the plane half angle the swing toward the plane axis, as Jolt defines them.
 
 ## 2.0.1 — 2026-12-15
 

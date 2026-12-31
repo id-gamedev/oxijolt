@@ -437,8 +437,7 @@ fn holder_of(children: &[CompoundChild<'_>]) -> Result<Owned<JPH_Shape>, ShapeEr
             );
         }
     }
-    let Shape(holder) = settings.create()?;
-    Ok(holder)
+    settings.create_owned()
 }
 
 #[cfg(test)]

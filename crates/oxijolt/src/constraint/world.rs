@@ -7,13 +7,11 @@ use std::ptr::NonNull;
 use oxijolt_sys::*;
 
 use super::id::{AnyConstraintId, ConstraintId};
-use super::lever::check_spring;
+use super::lever::{check_spring, EffectiveMassBound, HeldPoints, SPRING_BOUND_RULE};
 use super::SpringSettings;
 use crate::body::with_locked_bodies;
 use crate::owned::{JoltObject, Owned};
-use crate::{
-    AllowedDofs, BodyError, BodyId, ConstraintError, MotionType, PhysicsWorld, RVec3, Vec3,
-};
+use crate::{BodyError, BodyId, ConstraintError, MotionType, PhysicsWorld, RVec3, Vec3};
 
 /// The kinds of constraint a world can hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -79,6 +77,19 @@ pub(crate) mod sealed {
         BetweenCentersOfMass,
     }
 
+    /// Whether a spring or motor drives a translation part of a constraint (Jolt's
+    /// `AxisConstraintPart`) or a rotation part (`AngleConstraintPart`); the two have different
+    /// bounds of their effective mass.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Part {
+        /// A translation along an axis: the effective mass is at most the mass of each dynamic
+        /// body.
+        Translation,
+        /// A rotation about an axis: the effective inertia is at most the largest principal
+        /// moment of each dynamic body that may rotate about every axis.
+        Rotation,
+    }
+
     /// Settings a world constraint is created from.
     pub trait Settings {
         /// Whether Jolt's solver parts for the constraint need both bodies dynamic: the gear's,
@@ -95,8 +106,9 @@ pub(crate) mod sealed {
             None
         }
 
-        /// Every spring whose frequency-mode coefficients depend on the bodies' effective mass.
-        fn springs(&self) -> Vec<SpringSettings>;
+        /// Every spring whose frequency-mode coefficients depend on the bodies' effective mass,
+        /// with the kind of part it drives.
+        fn springs(&self) -> Vec<(Part, SpringSettings)>;
 
         /// The constraints this one references (a gear's hinges, a rack and pinion's hinge and
         /// slider).
@@ -223,6 +235,12 @@ impl MotorState {
         }
     }
 
+    /// Whether the motor drives to a position, the only state in which Jolt uses its spring
+    /// (`IsPositionMotor`).
+    pub(crate) fn is_position(self) -> bool {
+        self == Self::Position
+    }
+
     pub(crate) fn from_jph(state: JPH_MotorState) -> Self {
         if state == JPH_MotorState_Velocity {
             Self::Velocity
@@ -251,9 +269,12 @@ pub(crate) struct ConstraintEntry {
     pub(crate) constraint: Owned<JPH_Constraint>,
     pub(crate) kind: ConstraintType,
     pub(crate) bodies: [BodyId; 2],
-    /// An upper bound of the effective mass (kg) or inertia (kg·m²) any part of the constraint
-    /// sees, from the bodies at creation; frequency-mode springs are checked against it.
-    pub(crate) effective_mass_bound: f64,
+    /// Upper bounds of the effective mass (kg) and inertia (kg·m²) the constraint's parts see,
+    /// from the bodies at creation; frequency-mode springs are checked against them.
+    pub(crate) effective_mass_bound: EffectiveMassBound,
+    /// Where the constraint holds each body that is dynamic, for the lever-arm check of a shape
+    /// change; `None` for a body that is not dynamic and for kinds without points.
+    pub(crate) held: [Option<HeldPoints>; 2],
     /// Raw ids of the constraints this one references.
     pub(crate) references: [Option<u32>; 2],
     /// Raw ids of the constraints that reference this one.
@@ -405,9 +426,50 @@ impl<K: ConstraintKind> ConstraintMut<'_, K> {
         self.world.wake_constraint_bodies(bodies);
     }
 
-    /// The bound springs set on this constraint are checked against.
-    pub(crate) fn effective_mass_bound(&self) -> f64 {
-        self.entry().effective_mass_bound
+    /// The bound springs set on a `part` of this constraint are checked against.
+    pub(crate) fn effective_mass_bound(&self, part: sealed::Part) -> f64 {
+        self.entry().effective_mass_bound.of(part)
+    }
+
+    /// `Err(InvalidValue)` unless the spring of a rotation motor that is to drive to a position
+    /// fits the rotation bound.
+    pub(crate) fn check_position_motor_spring(
+        &self,
+        spring: SpringSettings,
+    ) -> Result<(), ConstraintError> {
+        check_spring(spring, self.effective_mass_bound(sealed::Part::Rotation))
+    }
+
+    /// Admits `new` as the spring of a rotation motor that holds `old` and is in `state`.
+    ///
+    /// Jolt uses a motor's spring only while the motor drives to a position, so the spring is
+    /// checked against the rotation bound only then (and when the motor is switched to a
+    /// position, [`check_position_motor_spring`](Self::check_position_motor_spring)); otherwise
+    /// it is only validated. A world state holds motor states but not motor settings, so a
+    /// state saved while the motor drove to a position with a spring that fits would run a new
+    /// spring that does not fit once restored: replacing a spring that fits by one that does not
+    /// makes every earlier state unrestorable. Every state saved since a spring that does not
+    /// fit was installed has the motor out of position mode, which the switch refuses, so
+    /// replacing it by another that does not fit keeps them. Fails, changing nothing, with
+    /// `InvalidValue`.
+    pub(crate) fn admit_rotation_motor_spring(
+        &mut self,
+        old: SpringSettings,
+        new: SpringSettings,
+        state: MotorState,
+    ) -> Result<(), ConstraintError> {
+        new.validate().map_err(ConstraintError::InvalidValue)?;
+        let bound = self.effective_mass_bound(sealed::Part::Rotation);
+        if new.fits_effective_mass(bound) {
+            return Ok(());
+        }
+        if state.is_position() {
+            return Err(ConstraintError::InvalidValue(SPRING_BOUND_RULE));
+        }
+        if old.fits_effective_mass(bound) {
+            self.world.note_structure_change();
+        }
+        Ok(())
     }
 }
 
@@ -416,8 +478,12 @@ impl PhysicsWorld {
     ///
     /// Frames given in [`ConstraintSpace::WorldSpace`] are world space at the time the
     /// constraint is created; Jolt turns them into each body's own frame then. Both bodies must
-    /// be bodies of this world, different, neither the inner body of a character nor a part of
-    /// a ragdoll, and created with all six degrees of freedom ([`ConstraintError::Body`]). Except for a gear, a rack and pinion and a
+    /// be bodies of this world, different, and not the inner body of a character
+    /// ([`ConstraintError::Body`]). A ragdoll part may be one of them, held to another body
+    /// (a hand on a lever) or to another part; while the constraint exists,
+    /// [`remove_ragdoll`](Self::remove_ragdoll) and
+    /// [`RagdollMut::set_motion_type`](crate::RagdollMut::set_motion_type) refuse its ragdoll
+    /// ([`BodyError::UsedByConstraint`]). Except for a gear, a rack and pinion and a
     /// pulley, one of them may be static or kinematic, which anchors the constraint to the world
     /// or to the kinematic body. Those three need two dynamic bodies
     /// ([`ConstraintError::NotDynamic`]): Jolt's solver parts for them read both bodies' motion
@@ -428,10 +494,10 @@ impl PhysicsWorld {
     ///
     /// Jolt still lets the two bodies collide with each other where their shapes touch. While
     /// the constraint exists, [`remove_body`](Self::remove_body) and the motion type changes of
-    /// [`BodyMut`](crate::BodyMut) refuse its bodies ([`BodyError::UsedByConstraint`]), and so
-    /// do shape changes of a kinematic or dynamic body. A static body may change shape: the
-    /// constraint keeps its attachment points in world space (see
-    /// [`BodyMut::set_shape`](crate::BodyMut::set_shape)). Points given in
+    /// [`BodyMut`](crate::BodyMut) refuse its bodies ([`BodyError::UsedByConstraint`]). Its
+    /// bodies may change shape: the constraint keeps its attachment points where they are on
+    /// each body, and a dynamic body's new mass properties must pass the lever-arm and spring
+    /// checks below (see [`BodyMut::set_shape`](crate::BodyMut::set_shape)). Points given in
     /// [`ConstraintSpace::LocalToBodyCom`] are relative to each body's centre of mass at
     /// creation.
     ///
@@ -439,17 +505,38 @@ impl PhysicsWorld {
     /// most [`limits::MAX_LEVER_ARM_RATIO`], its distance from the body's centre of mass
     /// measured against the body's size. The check uses the bodies' poses now and covers
     /// every point of a path and, for an automatic point, the point Jolt picks: between
-    /// the centres of mass, weighted by inverse mass towards the lighter body.
+    /// the centres of mass, weighted by inverse mass towards the lighter body. For a body
+    /// with a locked rotation ([`AllowedDofs`](crate::AllowedDofs)) the ratio is replaced by a
+    /// bound that holds in every orientation, `mass · trace(I⁻¹) · |r|²`, since Jolt masks the
+    /// locked world axes out of the body's inverse inertia as it turns; it is at most 1.5 times
+    /// the largest ratio the same body without locked axes has at that distance from its centre
+    /// of mass.
     ///
     /// The new constraint wakes its bodies that can move, as its setters do, so a sleeping body
     /// starts following it at the next step.
     ///
     /// Frequency-mode springs ([`SpringSettings::FrequencyAndDamping`]) become a stiffness and
     /// damping that grow with the bodies' effective mass, so they are checked against an upper
-    /// bound of it, taken from the dynamic bodies' mass and inertia now: `max(mass, largest
-    /// principal moment)` of each. While the constraint exists, the motion type changes of
-    /// [`BodyMut`](crate::BodyMut) refuse its bodies, and so do the shape changes of its
-    /// dynamic bodies, so the bound holds for the constraint's life.
+    /// bound of it, taken from the dynamic bodies' mass and inertia now. A spring or motor of a
+    /// translation part (distance, slider, path, six-DOF translation) is bounded by the
+    /// smallest mass of a dynamic body; one of a rotation part (hinge, swing-twist, six-DOF
+    /// rotation) by the smallest largest principal moment of a dynamic body that may rotate
+    /// about every axis. Jolt uses a motor's spring only while the motor drives to a position
+    /// ([`MotorState::Position`]), and a new constraint's motors are off, so the springs of
+    /// rotation motors (hinge, swing-twist, six-DOF rotation) are checked when a motor is
+    /// switched to a position and when one is replaced while the motor drives to a position;
+    /// until then they are only validated. When every dynamic body of the constraint has a
+    /// locked rotation axis, nothing bounds the effective inertia of a rotation part (Jolt's
+    /// inverse inertia about an axis close to a locked one can be any small value), so a
+    /// frequency-mode spring with a non-zero frequency on a rotation part is refused where it
+    /// is checked: the default motor spring lets a 2D hinge be created and driven by velocity,
+    /// but not switched to a position motor. Give such a constraint stiffness-mode springs
+    /// ([`SpringSettings::StiffnessAndDamping`]), which are bounded on their own. A part about
+    /// an axis that every dynamic body has locked does nothing; Jolt deactivates it. While the
+    /// constraint exists, the motion type changes of [`BodyMut`](crate::BodyMut) refuse its
+    /// bodies, and a shape change of a dynamic body checks the points and every current spring
+    /// and motor of the constraint against the body's new mass properties and then takes the
+    /// new bounds, so the bounds hold for the constraint's life.
     ///
     /// Fails with [`ConstraintError::InvalidValue`] when a setting or a lever-arm ratio is out of
     /// range, with [`ConstraintError::NotDynamic`] as above, with
@@ -483,7 +570,7 @@ impl PhysicsWorld {
     ///     &HingeConstraintSettings::new(RVec3::new(0.15, 0.0, 0.0), up, side),
     /// )?;
     /// let mut motor = world.constraint_mut(hinge)?;
-    /// motor.set_motor_state(MotorState::Position);
+    /// motor.set_motor_state(MotorState::Position)?;
     /// motor.set_target_angle(std::f32::consts::FRAC_PI_2)?;
     /// for _ in 0..120 {
     ///     assert!(world.step(1.0 / 60.0)?.is_complete());
@@ -497,6 +584,7 @@ impl PhysicsWorld {
     /// [`ConstraintSpace::WorldSpace`]: crate::ConstraintSpace::WorldSpace
     /// [`ConstraintSpace::LocalToBodyCom`]: crate::ConstraintSpace::LocalToBodyCom
     /// [`limits::MAX_LEVER_ARM_RATIO`]: crate::limits::MAX_LEVER_ARM_RATIO
+    /// [`SpringSettings::StiffnessAndDamping`]: crate::SpringSettings::StiffnessAndDamping
     pub fn create_constraint<S: ConstraintSettings>(
         &mut self,
         body1: BodyId,
@@ -513,13 +601,11 @@ impl PhysicsWorld {
             ));
         }
         for body in [body1, body2] {
-            // The character and the ragdoll destroy these bodies themselves, behind the body
-            // guard, which the constraint would outlive.
+            // The character destroys its inner body itself, behind the body guard, which the
+            // constraint would outlive. A ragdoll destroys its parts too, but `remove_ragdoll`
+            // refuses while a constraint uses one.
             if self.is_inner_body(body) {
                 return Err(ConstraintError::Body(BodyError::OwnedByCharacter(body)));
-            }
-            if self.is_ragdoll_body(body) {
-                return Err(ConstraintError::Body(BodyError::OwnedByRagdoll(body)));
             }
             // Jolt's constraints cannot operate on soft bodies (`Docs/Architecture.md:462`).
             if self
@@ -528,14 +614,6 @@ impl PhysicsWorld {
                 .is_soft_body()
             {
                 return Err(ConstraintError::Body(BodyError::NotRigidBody(body)));
-            }
-            // The lever-arm and spring checks below assume unmasked inverse mass and inertia.
-            let allowed_dofs = self
-                .body(body)
-                .map_err(ConstraintError::Body)?
-                .allowed_dofs();
-            if allowed_dofs != AllowedDofs::ALL {
-                return Err(ConstraintError::Body(BodyError::RestrictedDofs(body)));
             }
             if S::NEEDS_DYNAMIC_BODIES
                 && self
@@ -547,9 +625,10 @@ impl PhysicsWorld {
                 return Err(ConstraintError::NotDynamic(body));
             }
         }
-        if let Some(anchors) = settings.anchors() {
-            self.check_lever_arms([body1, body2], anchors)?;
-        }
+        let held = match settings.anchors() {
+            Some(anchors) => self.check_lever_arms([body1, body2], anchors)?,
+            None => [None; 2],
+        };
         let references = settings.references();
         for reference in references.into_iter().flatten() {
             self.constraint_entry(reference)?;
@@ -559,8 +638,8 @@ impl PhysicsWorld {
             return Err(ConstraintError::TooManyConstraints);
         }
         let effective_mass_bound = self.effective_mass_bound([body1, body2]);
-        for spring in settings.springs() {
-            check_spring(spring, effective_mass_bound)?;
+        for (part, spring) in settings.springs() {
+            check_spring(spring, effective_mass_bound.of(part))?;
         }
 
         let constraint =
@@ -627,6 +706,7 @@ impl PhysicsWorld {
                 kind: <S::Kind as sealed::Kind>::TYPE,
                 bodies: [body1, body2],
                 effective_mass_bound,
+                held,
                 references,
                 referenced_by: BTreeSet::new(),
             },
@@ -717,18 +797,31 @@ impl PhysicsWorld {
     /// Tells every constraint that uses `body`, in id order and disabled ones too, that the
     /// centre of mass of its shape moved by `delta` in the body's space (new minus old; Jolt
     /// `Constraint::NotifyShapeChanged`), so that each keeps its attachment points in world
-    /// space. Jolt does not do this itself when a shape changes.
+    /// space. Jolt does not do this itself when a shape changes. Also moves the points kept for
+    /// the lever-arm check with them and reads each constraint's effective mass bounds again,
+    /// so call it once the body has its new mass properties.
     pub(crate) fn notify_shape_changed(&mut self, body: BodyId, delta: Vec3) {
-        let Some(ids) = self.constraint_bodies.get(&body.to_raw()) else {
+        let Some(ids) = self.constraint_bodies.get(&body.to_raw()).cloned() else {
             return;
         };
-        let mut delta = delta.to_jph();
+        let mut jolt_delta = delta.to_jph();
         for raw in ids {
-            let constraint = self.constraints[raw].constraint.as_ptr();
+            let entry = &self.constraints[&raw];
+            let constraint = entry.constraint.as_ptr();
             // SAFETY: the world owns the live constraint and is borrowed mutably, and no step
             // runs; `body` is one of the constraint's two bodies (`constraint_bodies`), and the
             // call only rewrites that side's local frame. joltc copies `delta`, a live local.
-            unsafe { JPH_Constraint_NotifyShapeChanged(constraint, body.to_raw(), &mut delta) };
+            unsafe {
+                JPH_Constraint_NotifyShapeChanged(constraint, body.to_raw(), &mut jolt_delta)
+            };
+            let bound = self.effective_mass_bound(entry.bodies);
+            let side = usize::from(entry.bodies[1] == body);
+            let entry = self
+                .constraints
+                .get_mut(&raw)
+                .unwrap_or_else(|| unreachable!("`constraint_bodies` names live constraints"));
+            entry.held[side] = entry.held[side].map(|held| held.shifted(delta));
+            entry.effective_mass_bound = bound;
         }
     }
 

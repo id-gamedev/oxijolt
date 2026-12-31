@@ -6,7 +6,7 @@ mod common;
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use common::math::wide;
-use common::ragdoll::{humanoid_settings, ragdoll_world};
+use common::ragdoll::ragdoll_world;
 use common::*;
 use oxijolt::*;
 
@@ -212,7 +212,7 @@ fn hinge_velocity_motor_reaches_its_target_speed() {
     );
     let mut motor = world.constraint_mut(hinge).unwrap();
     motor.set_target_angular_velocity(2.0).unwrap();
-    motor.set_motor_state(MotorState::Velocity);
+    motor.set_motor_state(MotorState::Velocity).unwrap();
     step(&mut world, 60);
     let hinge_reading = world.constraint(hinge).unwrap();
     assert_eq!(hinge_reading.motor_state(), MotorState::Velocity);
@@ -231,7 +231,7 @@ fn hinge_position_motor_reaches_its_target_angle() {
     );
     let mut motor = world.constraint_mut(hinge).unwrap();
     motor.set_target_angle(1.0).unwrap();
-    motor.set_motor_state(MotorState::Position);
+    motor.set_motor_state(MotorState::Position).unwrap();
     step(&mut world, 180);
     let angle = world.constraint(hinge).unwrap().current_angle();
     // Measured: 0.9979 rad.
@@ -267,23 +267,10 @@ fn bodies_of_constraints_cannot_be_removed() {
 }
 
 #[test]
-fn constraints_refuse_ragdoll_parts_inner_bodies_and_one_body() {
+fn constraints_refuse_inner_bodies_and_one_body() {
     let (mut world, layers) = ragdoll_world(1);
     let anchor = add_anchor(&mut world, RVec3::new(0.0, 5.0, 0.0));
     let point = PointConstraintSettings::new(RVec3::new(0.0, 4.0, 0.0));
-
-    let ragdoll = world
-        .create_ragdoll(
-            &humanoid_settings(layers.ragdoll),
-            None,
-            Activation::Activate,
-        )
-        .unwrap();
-    let part = world.ragdoll(ragdoll).unwrap().body_ids()[0];
-    assert_eq!(
-        world.create_constraint(anchor, part, &point),
-        Err(ConstraintError::Body(BodyError::OwnedByRagdoll(part)))
-    );
 
     let capsule = Shape::new_capsule(0.7, 0.4).unwrap();
     let character = world
@@ -669,6 +656,8 @@ fn every_setter_wakes_the_constraint_bodies() {
         .set_max_friction_torque(1.0));
     assert_wakes!(sleeping_pair(&six_dof_settings()), |c| c
         .set_motor_settings(SixDofConstraintAxis::RotationX, motor));
+    assert_wakes!(sleeping_pair(&six_dof_settings()), |c| c
+        .set_max_friction(SixDofConstraintAxis::RotationY, 1.0));
     let path = || {
         let mut world = world(Vec3::ZERO, 1);
         let (body, id) = path_scene(&mut world, RVec3::ZERO, Quat::IDENTITY, &s_curve());
@@ -735,7 +724,7 @@ fn changed_limits_motors_and_friction_act_on_sleeping_bodies() {
         .set_motor_settings(MotorSettings::default().spring(SpringSettings::default()))
         .unwrap();
     motor.set_target_angle(0.0).unwrap();
-    motor.set_motor_state(MotorState::Position);
+    motor.set_motor_state(MotorState::Position).unwrap();
     fall_asleep(&mut world, panel);
     let before = angle(&world, hinge);
     world
@@ -953,6 +942,55 @@ fn cone_holds_a_hanging_body_within_its_angle() {
 }
 
 #[test]
+fn the_normal_half_cone_angle_bounds_the_swing_toward_the_normal_axis() {
+    // Twist axis X and plane axis Y: Jolt's normal axis is plane × twist = -Z. The normal half
+    // angle bounds the rotation about the plane axis, which swings the twist axis toward the
+    // normal axis; the plane half angle bounds the rotation about the normal axis, which swings
+    // it toward the plane axis.
+    let swung = |normal: f32, plane: f32, spin: Vec3| {
+        let mut world = world(Vec3::ZERO, 1);
+        let (anchor, body) = anchored_box(&mut world);
+        world
+            .create_constraint(
+                anchor,
+                body,
+                &SwingTwistConstraintSettings::new(RVec3::ZERO, X, Y)
+                    .half_cone_angles(normal, plane)
+                    .twist_limits(0.0, 0.0),
+            )
+            .unwrap();
+        world
+            .body_mut(body)
+            .unwrap()
+            .set_angular_velocity(spin)
+            .unwrap();
+        step(&mut world, 60);
+        // Where the twist axis points now.
+        let q = world.body(body).unwrap().rotation();
+        common::math::rotate(q, [1.0, 0.0, 0.0])
+    };
+    let about_plane_axis = Vec3::new(0.0, 2.0, 0.0);
+    let about_normal_axis = Vec3::new(0.0, 0.0, 2.0);
+    // Normal 0.4, plane 0: the twist axis leans toward ±Z, the normal axis, by up to 0.4 rad, and
+    // not toward Y.
+    let toward_normal = swung(0.4, 0.0, about_plane_axis);
+    assert!(
+        toward_normal[2].abs() > 0.3 && toward_normal[2].abs() < 0.45,
+        "{toward_normal:?}"
+    );
+    let held = swung(0.4, 0.0, about_normal_axis);
+    assert!(held[1].abs() < 0.02, "{held:?}");
+    // Plane 0.4, normal 0: the other way round.
+    let toward_plane = swung(0.0, 0.4, about_normal_axis);
+    assert!(
+        toward_plane[1].abs() > 0.3 && toward_plane[1].abs() < 0.45,
+        "{toward_plane:?}"
+    );
+    let held = swung(0.0, 0.4, about_plane_axis);
+    assert!(held[2].abs() < 0.02, "{held:?}");
+}
+
+#[test]
 fn swing_twist_twist_limit_holds() {
     let mut world = world(Vec3::ZERO, 1);
     let (anchor, body) = anchored_box(&mut world);
@@ -970,7 +1008,7 @@ fn swing_twist_twist_limit_holds() {
     motor
         .set_target_angular_velocity_cs(Vec3::new(2.0, 0.0, 0.0))
         .unwrap();
-    motor.set_twist_motor_state(MotorState::Velocity);
+    motor.set_twist_motor_state(MotorState::Velocity).unwrap();
     let twist_now = |world: &PhysicsWorld| {
         let rotation = world
             .constraint(joint)
@@ -1021,8 +1059,8 @@ fn swing_twist_motor_reaches_target_orientation_with_a_rotated_parent() {
     let target = common::ragdoll::mul(quat_about(Z, 0.5), quat_about(X, 0.4));
     let mut motor = world.constraint_mut(joint).unwrap();
     motor.set_target_orientation_cs(target).unwrap();
-    motor.set_swing_motor_state(MotorState::Position);
-    motor.set_twist_motor_state(MotorState::Position);
+    motor.set_swing_motor_state(MotorState::Position).unwrap();
+    motor.set_twist_motor_state(MotorState::Position).unwrap();
     step(&mut world, 240);
 
     let rotation = |id| world.body(id).unwrap().rotation();
@@ -1084,6 +1122,39 @@ fn six_dof_settings() -> SixDofConstraintSettings {
         settings = settings.axis(axis, SixDofAxis::Fixed);
     }
     settings
+}
+
+#[test]
+fn six_dof_friction_changes_live() {
+    let mut world = world(Vec3::ZERO, 1);
+    let (body, joint) = six_dof(&mut world, six_dof_settings());
+    let y = SixDofConstraintAxis::RotationY;
+    assert_eq!(world.constraint(joint).unwrap().max_friction(y), 0.0);
+    world
+        .body_mut(body)
+        .unwrap()
+        .set_angular_velocity(Vec3::new(0.0, 3.0, 0.0))
+        .unwrap();
+    step(&mut world, 10);
+    let free = world.body(body).unwrap().angular_velocity().y;
+    assert!(free > 2.5, "spun down without friction: {free}");
+    let mut c = world.constraint_mut(joint).unwrap();
+    assert!(matches!(
+        c.set_max_friction(y, -1.0),
+        Err(ConstraintError::InvalidValue(_))
+    ));
+    assert!(matches!(
+        c.set_max_friction(y, f32::NAN),
+        Err(ConstraintError::InvalidValue(_))
+    ));
+    c.set_max_friction(y, 1.0e4).unwrap();
+    assert_eq!(world.constraint(joint).unwrap().max_friction(y), 1.0e4);
+    step(&mut world, 10);
+    let braked = world.body(body).unwrap().angular_velocity().y;
+    assert!(
+        braked.abs() < 0.1,
+        "friction did not stop the spin: {braked}"
+    );
 }
 
 #[test]
@@ -1160,7 +1231,7 @@ fn six_dof_rotation_position_motor_reaches_its_target() {
     let mut motor = world.constraint_mut(joint).unwrap();
     motor.set_target_orientation_cs(target).unwrap();
     for axis in SIX_DOF_ROTATIONS {
-        motor.set_motor_state(axis, MotorState::Position);
+        motor.set_motor_state(axis, MotorState::Position).unwrap();
     }
     step(&mut world, 240);
     let reading = world.constraint(joint).unwrap();
@@ -1198,7 +1269,7 @@ fn six_dof_pyramid_holds_asymmetric_limits() {
         motor
             .set_target_angular_velocity_cs(Vec3::new(0.0, spin, 0.0))
             .unwrap();
-        motor.set_motor_state(y, MotorState::Velocity);
+        motor.set_motor_state(y, MotorState::Velocity).unwrap();
         let rotation = |world: &PhysicsWorld| {
             world
                 .constraint(joint)
@@ -1253,7 +1324,7 @@ fn hinged_disc(
 fn drive(world: &mut PhysicsWorld, hinge: ConstraintId<HingeConstraint>, speed: f32) {
     let mut motor = world.constraint_mut(hinge).unwrap();
     motor.set_target_angular_velocity(speed).unwrap();
-    motor.set_motor_state(MotorState::Velocity);
+    motor.set_motor_state(MotorState::Velocity).unwrap();
 }
 
 struct GearPair {

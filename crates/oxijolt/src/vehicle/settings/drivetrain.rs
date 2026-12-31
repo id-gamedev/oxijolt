@@ -39,6 +39,11 @@ impl Default for VehicleEngineSettings {
 }
 
 impl VehicleEngineSettings {
+    /// The engine's rpm range, `min_rpm..=max_rpm`.
+    pub(crate) fn rpm_range(&self) -> std::ops::RangeInclusive<f32> {
+        self.min_rpm..=self.max_rpm
+    }
+
     /// Jolt's default normalized torque curve of an engine (`VehicleEngineSettings`): fraction
     /// of the maximum torque over fraction of the maximum rpm.
     pub const DEFAULT_NORMALIZED_TORQUE: [(f32, f32); 3] = [(0.0, 0.8), (0.66, 1.0), (1.0, 0.8)];
@@ -197,6 +202,16 @@ impl Default for VehicleTransmissionSettings {
 }
 
 impl VehicleTransmissionSettings {
+    /// The gears the transmission has: the reverse gears as negative numbers, neutral as 0 and
+    /// the forward gears from 1.
+    pub(crate) fn gear_range(&self) -> std::ops::RangeInclusive<i32> {
+        // The validation keeps both counts within `u32`; Jolt stores them in `Array`s whose
+        // indices it computes from an `int` gear, so a count beyond `i32` saturates harmlessly
+        // to a range Jolt can index.
+        let count = |ratios: &[f32]| i32::try_from(ratios.len()).unwrap_or(i32::MAX);
+        -count(&self.reverse_gear_ratios)..=count(&self.gear_ratios)
+    }
+
     /// Engine to gearbox rotation ratios of the forward gears, first gear first; at least one,
     /// each positive. Default `[2.66, 1.78, 1.3, 1.0, 0.74]`.
     #[must_use]

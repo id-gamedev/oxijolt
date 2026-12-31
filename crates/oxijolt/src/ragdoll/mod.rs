@@ -28,7 +28,9 @@ use crate::constraint::SixDofConstraintAxis;
 use crate::limits::{self, ANGULAR_VELOCITY_RULE, LINEAR_VELOCITY_RULE};
 use crate::owned::{JoltObject, Owned};
 use crate::world::{advance_structure_epoch, WorldTag, DELTA_TIME_RULE};
-use crate::{Activation, BodyId, MotionType, PhysicsWorld, Quat, RVec3, RagdollError, Vec3};
+use crate::{
+    Activation, BodyError, BodyId, MotionType, PhysicsWorld, Quat, RVec3, RagdollError, Vec3,
+};
 
 pub use mapper::{MappedSkeleton, SkeletonMapper, TranslationLocks};
 use settings::JointKind;
@@ -317,6 +319,9 @@ pub struct RagdollMut<'w> {
     entry: &'w mut RagdollEntry,
     body_interface: NonNull<JPH_BodyInterface>,
     structure_epoch: &'w mut u64,
+    /// The first part, in part order, that a world constraint uses; the view borrows the world
+    /// mutably, so no constraint is created or removed while it lives.
+    constrained_part: Option<BodyId>,
 }
 
 impl fmt::Debug for RagdollMut<'_> {
@@ -511,6 +516,12 @@ impl RagdollMut<'_> {
 
     /// Makes every part dynamic or kinematic; static parts are refused
     /// ([`RagdollError::InvalidValue`]). The parts keep their object layers.
+    ///
+    /// Refused with [`RagdollError::Body`]`(`[`BodyError::UsedByConstraint`]`)`, naming the
+    /// first such part, while a world constraint uses a part: the constraint's checks at
+    /// creation depend on its bodies' motion types, as for
+    /// [`BodyMut::set_motion_type`](crate::BodyMut::set_motion_type). Remove the constraint
+    /// first. Nothing changes on failure.
     pub fn set_motion_type(
         &mut self,
         motion_type: MotionType,
@@ -518,6 +529,9 @@ impl RagdollMut<'_> {
     ) -> Result<(), RagdollError> {
         if motion_type == MotionType::Static {
             return Err(RagdollError::InvalidValue(PART_MOTION_RULE));
+        }
+        if let Some(part) = self.constrained_part {
+            return Err(RagdollError::Body(BodyError::UsedByConstraint(part)));
         }
         // Jolt does not save motion types.
         advance_structure_epoch(self.structure_epoch);
@@ -711,7 +725,7 @@ impl PhysicsWorld {
 
     /// Write access to a ragdoll.
     pub fn ragdoll_mut(&mut self, id: RagdollId) -> Result<RagdollMut<'_>, RagdollError> {
-        self.ragdoll_entry(id)?;
+        let constrained_part = self.constrained_part(self.ragdoll_entry(id)?);
         let body_interface = self.body_interface;
         let entry = self
             .ragdolls
@@ -721,6 +735,7 @@ impl PhysicsWorld {
             entry,
             body_interface,
             structure_epoch: &mut self.structure_epoch,
+            constrained_part,
         })
     }
 
@@ -729,8 +744,18 @@ impl PhysicsWorld {
     /// Like [`remove_body`](Self::remove_body), wakes every non-static body whose bounds come
     /// within the speculative contact distance of a removed part's, part by part in part order
     /// and within a part in body-id order.
+    ///
+    /// A part can be held by world constraints
+    /// ([`create_constraint`](Self::create_constraint)), to another body or to another part.
+    /// The ragdoll is not removed while one exists: the call fails with
+    /// [`RagdollError::Body`]`(`[`BodyError::UsedByConstraint`]`)`, naming the first such part
+    /// in part order, as [`remove_body`](Self::remove_body) does for a body; remove those
+    /// constraints first ([`constraints_of_body`](Self::constraints_of_body)). Nothing changes
+    /// on failure.
     pub fn remove_ragdoll(&mut self, id: RagdollId) -> Result<(), RagdollError> {
-        self.ragdoll_entry(id)?;
+        if let Some(part) = self.constrained_part(self.ragdoll_entry(id)?) {
+            return Err(RagdollError::Body(BodyError::UsedByConstraint(part)));
+        }
         self.note_structure_change();
         let entry = self
             .ragdolls
@@ -815,6 +840,15 @@ impl PhysicsWorld {
     /// Whether `body` is a part of a ragdoll of this world.
     pub(crate) fn is_ragdoll_body(&self, body: BodyId) -> bool {
         self.ragdoll_of_body(body).is_some()
+    }
+
+    /// The first part of `entry`, in part order, that a world constraint uses.
+    fn constrained_part(&self, entry: &RagdollEntry) -> Option<BodyId> {
+        entry
+            .bodies
+            .iter()
+            .copied()
+            .find(|&part| self.is_constraint_body(part))
     }
 }
 

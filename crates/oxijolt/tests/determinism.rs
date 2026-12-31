@@ -821,7 +821,7 @@ fn run_constraints(worker_threads: u32) -> Digest {
         .unwrap();
     let mut motor = world.constraint_mut(hinges[0]).unwrap();
     motor.set_target_angular_velocity(3.0).unwrap();
-    motor.set_motor_state(MotorState::Velocity);
+    motor.set_motor_state(MotorState::Velocity).unwrap();
     bodies.extend(discs);
 
     // The pulley, 20 m to the other side.

@@ -6,7 +6,7 @@ use oxijolt_sys::*;
 
 use super::wheel::WheelBase;
 use super::{
-    validate_wheel_count, BuiltSettings, ControllerGuard, VehicleCollisionTester,
+    check_scale, validate_wheel_count, BuiltSettings, ControllerGuard, VehicleCollisionTester,
     VehicleEngineSettings, VehicleFrame, VehicleTransmissionSettings, WheelGeometry, WheelGuard,
     ANGULAR_VELOCITY_TO_RPM,
 };
@@ -361,6 +361,27 @@ impl TrackedVehicleSettings {
     pub fn transmission(mut self, value: VehicleTransmissionSettings) -> Self {
         self.transmission = value;
         self
+    }
+
+    /// These settings for a chassis scaled uniformly by `scale`, finite and positive: every
+    /// length of every wheel of both tracks and the radius of a
+    /// [`CastSphere`](VehicleCollisionTester::CastSphere) tester are multiplied by `scale`, as
+    /// [`WheeledVehicleSettings::scaled`](crate::WheeledVehicleSettings::scaled) describes. The
+    /// tracks' inertias, damping, brake torques and ratios, the wheels' friction, the engine and
+    /// the transmission stay as they are; the vehicle's creation validates the result.
+    ///
+    /// Fails with [`VehicleError::InvalidValue`] for a scale that is not finite and positive.
+    pub fn scaled(&self, scale: f32) -> Result<Self, VehicleError> {
+        check_scale(scale)?;
+        let mut scaled = self.clone();
+        for wheel in [&mut scaled.left, &mut scaled.right]
+            .into_iter()
+            .flat_map(|track| &mut track.wheels)
+        {
+            wheel.base.scale(scale);
+        }
+        scaled.collision_tester = scaled.collision_tester.scaled(scale);
+        Ok(scaled)
     }
 
     fn tracks(&self) -> [&VehicleTrackSettings; 2] {

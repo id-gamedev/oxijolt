@@ -1337,3 +1337,119 @@ fn provided_inertia_on_a_ragdoll_part() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_world_constraint_holds_a_ragdoll_part_and_guards_the_ragdoll() {
+    let (mut world, layers) = ragdoll_world(1);
+    let ragdoll = world
+        .create_ragdoll(
+            &humanoid_settings(layers.ragdoll),
+            None,
+            Activation::Activate,
+        )
+        .unwrap();
+    let hand = world.ragdoll(ragdoll).unwrap().body_ids()[FOREARM_R];
+    let grip = world.body(hand).unwrap().center_of_mass_position();
+    let post = world
+        .create_body(
+            &Shape::new_box(Vec3::new(0.05, 0.05, 0.05)).unwrap(),
+            &BodySettings::new_static()
+                .object_layer(layers.fixed)
+                .position(grip),
+        )
+        .unwrap();
+    // The hand grabs the post: the ragdoll hangs from it.
+    let held = world
+        .create_constraint(post, hand, &PointConstraintSettings::new(grip))
+        .unwrap();
+    assert!(world.constraints_of_body(hand).eq([held.into()]));
+    for _ in 0..60 {
+        step(&mut world, 1);
+    }
+    let now = world.body(hand).unwrap().center_of_mass_position();
+    let pelvis = world.ragdoll(ragdoll).unwrap().body_ids()[PELVIS];
+    let pelvis = world.body(pelvis).unwrap().position();
+    assert!(
+        norm(sub(v3(now), v3(grip))) < 0.05,
+        "the hand slipped to {now:?}"
+    );
+    assert!(pelvis.y.is_finite());
+
+    // The constraint would outlive the parts and the motion type it was checked against.
+    let part_used = Err(RagdollError::Body(BodyError::UsedByConstraint(hand)));
+    assert_eq!(world.remove_ragdoll(ragdoll), part_used);
+    assert_eq!(
+        world
+            .ragdoll_mut(ragdoll)
+            .unwrap()
+            .set_motion_type(MotionType::Kinematic, Activation::Activate),
+        part_used
+    );
+    assert!(world.contains_ragdoll(ragdoll));
+    assert!(world.contains_constraint(held));
+    assert_eq!(world.body(hand).unwrap().motion_type(), MotionType::Dynamic);
+    step(&mut world, 1);
+
+    world.remove_constraint(held).unwrap();
+    world
+        .ragdoll_mut(ragdoll)
+        .unwrap()
+        .set_motion_type(MotionType::Kinematic, Activation::Activate)
+        .unwrap();
+    world.remove_ragdoll(ragdoll).unwrap();
+    assert_eq!(world.body_count(), 1);
+}
+
+#[test]
+fn a_world_with_a_constrained_ragdoll_drops_cleanly() {
+    let (mut world, layers) = ragdoll_world(1);
+    let first = world
+        .create_ragdoll(
+            &humanoid_settings(layers.ragdoll),
+            None,
+            Activation::Activate,
+        )
+        .unwrap();
+    let second = world
+        .create_ragdoll(
+            &humanoid_settings(layers.ragdoll),
+            Some(&transformed_pose(
+                &bind_pose(),
+                Quat::IDENTITY,
+                [2.0, 0.0, 0.0],
+            )),
+            Activation::Activate,
+        )
+        .unwrap();
+    // Two ragdolls holding hands, and a part held by a constraint between parts of one ragdoll.
+    let left = world.ragdoll(first).unwrap().body_ids()[FOREARM_L];
+    let right = world.ragdoll(second).unwrap().body_ids()[FOREARM_R];
+    let between = world.body(left).unwrap().center_of_mass_position();
+    world
+        .create_constraint(
+            left,
+            right,
+            &DistanceConstraintSettings::new(
+                between,
+                world.body(right).unwrap().center_of_mass_position(),
+            ),
+        )
+        .unwrap();
+    let parts = world.ragdoll(first).unwrap().body_ids().to_vec();
+    world
+        .create_constraint(
+            parts[HEAD],
+            parts[PELVIS],
+            &DistanceConstraintSettings::new(
+                world.body(parts[HEAD]).unwrap().center_of_mass_position(),
+                world.body(parts[PELVIS]).unwrap().center_of_mass_position(),
+            ),
+        )
+        .unwrap();
+    step(&mut world, 20);
+    assert_eq!(
+        world.remove_ragdoll(second),
+        Err(RagdollError::Body(BodyError::UsedByConstraint(right)))
+    );
+    drop(world);
+}

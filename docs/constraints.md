@@ -62,7 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Drive gear 1 at 2 rad/s with the hinge's velocity motor.
     let mut motor = world.constraint_mut(hinge1)?;
     motor.set_target_angular_velocity(2.0)?;
-    motor.set_motor_state(MotorState::Velocity);
+    motor.set_motor_state(MotorState::Velocity)?;
     for _ in 0..60 {
         assert!(world.step(1.0 / 60.0)?.is_complete());
     }
@@ -82,8 +82,11 @@ frame X is the twist or hinge axis, and Y and Z are the swing axes.
 
 ## Bodies
 
-- Both bodies belong to the world and are different. Neither may be a character's inner body, a
-  ragdoll part or a soft body (`ConstraintError::Body`).
+- Both bodies belong to the world and are different. Neither may be a character's inner body or a
+  soft body (`ConstraintError::Body`). A ragdoll part may be held, to another body (a hand on a
+  lever) or to another part; while the constraint exists, `remove_ragdoll` and
+  `RagdollMut::set_motion_type` refuse its ragdoll with `BodyError::UsedByConstraint`, so remove
+  the constraint first.
 - Except for a gear, a rack and pinion and a pulley, one body may be static or kinematic, which
   anchors the constraint to the world or to the kinematic body. Those three need two dynamic bodies
   (`ConstraintError::NotDynamic`): Jolt 5.7's solver parts for them read both bodies' motion
@@ -93,13 +96,21 @@ frame X is the twist or hinge axis, and Y and Z are the swing axes.
   object layers that do not collide.
 - While a constraint exists, `remove_body` refuses its bodies (`BodyError::UsedByConstraint`).
   `constraints_of_body` lists the constraints that hold a body.
-- `BodyMut::set_shape` refuses a kinematic or dynamic body that a constraint uses
-  (`BodyError::UsedByConstraint`). A static body may change shape: its constraints are told how
-  far its centre of mass moved (Jolt `Constraint::NotifyShapeChanged`), so they keep their
-  attachment points in world space, also where a point no longer lies on the new shape. Points
-  given in `ConstraintSpace::LocalToBodyCom` referred to the old centre of mass; a constraint
-  created afterwards uses the new one. Measured rounding of the points is in
-  [bodies.md](bodies.md#shape-and-motion-type-changes).
+- `BodyMut::set_shape` accepts a body that constraints use, whatever its motion type: its
+  constraints are told how far its centre of mass moved (Jolt `Constraint::NotifyShapeChanged`),
+  so they keep their attachment points where they are on the body, also where a point no longer
+  lies on the new shape. Points given in `ConstraintSpace::LocalToBodyCom` referred to the old
+  centre of mass; a constraint created afterwards uses the new one. Measured rounding of the
+  points is in [bodies.md](bodies.md#shape-and-motion-type-changes). For a dynamic body the
+  creation checks below run again with the new mass properties before anything changes: every
+  point a constraint holds the body by must keep a lever-arm ratio of at most
+  `limits::MAX_LEVER_ARM_RATIO`, and every frequency-mode spring and motor the constraints hold now
+  must fit the new effective mass bound; otherwise `set_shape` and `check_shape` fail with
+  `BodyError::InvalidValue` and nothing changes. Afterwards the constraints bound spring changes by
+  the new mass and inertia. Gears and racks and pinions hold no points, and Jolt's own
+  notification leaves them as they are. A vehicle's chassis still refuses shape changes
+  (`BodyError::UsedByVehicle`): the vehicle's checks of its wheels and drivetrain used the chassis'
+  mass and inertia.
 - A new constraint, every setter and `remove_constraint` wake the constraint's bodies that can move,
   so a sleeping body follows the change at the next step.
 
@@ -112,8 +123,26 @@ The settings are checked before anything reaches Jolt, and a failing call change
   measured against the body's size. A door on a hinge at its edge, a weld at the surface of a part
   and a pendulum bob of radius `a` up to about `14 · a` from its pivot pass; a longer pendulum is a
   distance constraint whose points lie on the bodies ([limits.md](limits.md#lever-arm-ratio)).
+  A body with a locked rotation axis (`AllowedDofs`) is checked by a bound that holds in every
+  orientation, at most 1.5 times the largest ratio the body without locked axes has at that
+  distance from its centre of mass.
 - **Springs.** A spring given as frequency and damping becomes a stiffness and damping that grow
-  with the bodies' effective mass; both are bounded ([limits.md](limits.md#springs)).
+  with the bodies' effective mass; both are bounded ([limits.md](limits.md#springs)): springs and
+  motors of translation parts by the smallest mass of a dynamic body, those of rotation parts by
+  the smallest largest principal moment of a dynamic body free to rotate about every axis. When
+  every dynamic body has a locked rotation axis, as in a 2D game with `AllowedDofs::PLANE_2D`,
+  nothing bounds a rotation part, and a frequency-mode spring with a non-zero frequency there is
+  refused where it is checked. A rotation motor's spring (hinge, swing-twist, six-DOF rotation)
+  is checked only when it can take effect: when the motor is switched to `MotorState::Position`
+  (`set_motor_state` then fails with `ConstraintError::InvalidValue`) and when it is replaced
+  while the motor drives to a position. So a 2D hinge with default settings is created and can
+  run a velocity motor, but its default 2 Hz spring cannot drive to a position. Give such a joint
+  stiffness-mode springs (`SpringSettings::StiffnessAndDamping`), or frequency 0 for a rigid
+  position motor. Motor settings are not part of a `WorldState` while motor states are, so
+  replacing a motor spring that fits by one that does not makes earlier states unrestorable.
+- **Shape changes.** `BodyMut::set_shape` on a dynamic body checks the lever arms and springs of
+  every constraint that uses it again with the new mass properties, and refuses the shape when one
+  fails ([Bodies](#bodies)).
 - **Gear ratios** lie within `1..=limits::MAX_GEAR_RATIO` (10), body 2 being the gear that turns
   slower; swap the bodies for a gear that speeds up, and chain gears for a larger reduction.
   Jolt 5.7 applies the ratio to the torque on body 2 ([limits.md](limits.md#coupling-ratios)).

@@ -96,7 +96,10 @@ or, when it is not diagonal, is not positive definite and well conditioned
 ([limits](limits.md#provided-inertia)).
 
 `BodyMut::set_shape` computes the mass properties from the new shape again, with the mass it is
-given. `RagdollSettings::new_stabilized` refuses parts with a provided inertia: Jolt's
+given. `BodyMut::set_shape_with_mass_and_inertia` gives the body a provided mass and inertia again
+with the new shape, under the same rules (`check_shape_with_mass_and_inertia` asks first), so a
+body whose mass properties come from the game keeps them through a shape change.
+`RagdollSettings::new_stabilized` refuses parts with a provided inertia: Jolt's
 stabilization rescales the inertia with the part's new mass.
 
 `BodyRef::inverse_inertia` reads back what Jolt uses: the inverse inertia tensor about the centre
@@ -421,8 +424,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `BodySettings::allowed_dofs` limits a body to some of its six degrees of freedom, along and about
 the world axes: `AllowedDofs::PLANE_2D` keeps a body in the XY plane, turning about Z. A value must
-keep a translation axis. Constraints, vehicles, ragdolls and a rotating rebase refuse such bodies,
-because their checks assume an unmasked body.
+keep a translation axis. Vehicles, ragdolls and a rotating rebase refuse such bodies, because their
+checks assume an unmasked body. Constraints accept them: their lever-arm check bounds a body with a
+locked rotation in every orientation, and a frequency-mode spring on a rotation part is refused
+when every dynamic body of the constraint has a locked rotation, since nothing bounds that part's
+effective inertia. A motor's spring is checked only when the motor drives to a position, so a
+default 2D hinge is accepted and runs a velocity motor; for a position motor give such a joint
+stiffness-mode springs ([constraints.md](constraints.md#limits-on-what-is-accepted)).
 
 ## Shape and motion type changes
 
@@ -437,15 +445,18 @@ all three (`shape_change_regions.rs`). The regions are the caller's responsibili
 a changed part leaves bodies asleep floating above removed material or embedded in added material.
 `BodyMut::set_motion_type` switches a body between static, kinematic and dynamic. A body created static changes only when created with
 `BodySettings::allow_dynamic_or_kinematic(true)`. Both refuse bodies that a character, vehicle,
-ragdoll or constraint holds, except that `set_shape` accepts a static body that constraints use.
+ragdoll or constraint holds, except that `set_shape` accepts a body that constraints use and checks
+a dynamic one's new mass properties against them ([constraints.md](constraints.md#bodies)).
 `BodyMut::check_shape(shape, mass)` runs the checks of `set_shape` and returns its error without
 changing, waking or invalidating anything; when it returns `Ok`, `set_shape` with the same
 arguments succeeds as long as nothing the verdict depends on changes in between: the body's motion
 type, sensor flag and pending forces (added by `add_force` and `add_torque`, cleared by
 `reset_forces`, a change to kinematic or static and a step in which the body is awake, brought back
-by a restore), a character, vehicle, ragdoll or constraint that comes to use the body or is removed,
-and the body's removal. Creating, changing or removing other bodies does not change it
-(`shape_check.rs`), and a step changes it only by clearing the body's forces. A game that splits
+by a restore), a character, vehicle or ragdoll that comes to hold the body or is removed, for a
+dynamic body the constraints that use it (their points, springs and motors, and the mass and
+inertia of their other bodies), and the body's removal. Creating, changing or removing bodies that
+share no constraint with it does not change it (`shape_check.rs`), and a step changes it only by
+clearing the body's forces. A game that splits
 a child off a dynamic compound asks it first whether the remainder can stay the body's shape (a
 thin rod left over is refused for its inertia). The regions of `set_shape_waking_in` are not checked.
 
@@ -588,10 +599,14 @@ the old and new bounds. On a large compound that box can hold many sleeping bodi
 `BodyMut::set_shape_waking_in` installs it waking only the bodies near the children that changed,
 as above. Each `set_shape` changes one body; when a publication goes to several bodies and a later
 one refuses it, the earlier ones keep it. Bodies, worlds and scaled shapes that hold an earlier publication keep it unchanged.
-A body that a character, vehicle or ragdoll holds refuses the change, and so does a kinematic or
-dynamic body that a constraint uses: remove the constraint, install the publication and create the
-constraint again. A static body that constraints use takes the publication and its constraints
-keep their world attachment points, as above.
+A body that a character, vehicle or ragdoll holds refuses the change. A body that constraints use
+takes the publication and its constraints keep their attachment points on it, as above; a dynamic
+body's new mass properties must pass its constraints' lever-arm and spring checks
+([constraints.md](constraints.md#bodies)).
+
+Editing a body's compound in place, as Jolt's `MutableCompoundShape` can, is not offered: shapes
+are shared and immutable in oxijolt, and the reasons and what an implementation would need are in
+[design/mutable-compound-in-place.md](design/mutable-compound-in-place.md).
 
 Children are numbered in order. Removing one moves the later ones down by one, and a child count
 that crosses a power of two changes the width of every child index, so a sub-shape id from before a

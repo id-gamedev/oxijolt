@@ -81,8 +81,13 @@ made solid while it overlaps a body pushes it out. A toggle counts as a structur
 Which pairs Jolt tests (`Body::sFindCollidingPairsCanCollide`, `Body.inl:30-44`, and
 `Docs/Architecture.md`, "Sensors"):
 - a dynamic body pairs with any sensor;
+- a kinematic body pairs with static and kinematic bodies when one of the two has
+  `BodySettings::collide_kinematic_vs_non_dynamic` (`BodyMut::set_collide_kinematic_vs_non_dynamic`
+  at run time); such contacts reach the listener and the events but create no contact constraint
+  (`ContactConstraintManager.cpp:1200`), and a body with the switch takes no shape that only
+  static bodies may use;
 - a kinematic body pairs with static and kinematic sensors; a kinematic sensor does not pair with a
-  static body that is not a sensor;
+  static body that is not a sensor unless one of the two has the switch;
 - Jolt tests a pair only when one of its bodies is awake (`PhysicsSystem.cpp:1052-1053`). A static
   sensor therefore detects awake bodies only and loses the contact (a `Removed` event) when the body
   falls asleep. An awake kinematic or dynamic sensor also detects sleeping bodies; a sensor never

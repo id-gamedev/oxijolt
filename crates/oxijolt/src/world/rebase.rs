@@ -3,7 +3,6 @@
 use oxijolt_sys::*;
 
 use crate::body::with_locked_body;
-use crate::limits;
 use crate::{AllowedDofs, BodyError, BodyId, MotionType, PhysicsWorld, Quat, RVec3, Vec3};
 
 /// One body's pose and velocities in a frame.
@@ -121,9 +120,9 @@ impl PhysicsWorld {
     /// [`BodyError::InvalidValue`], [`BodyError::WrongWorld`] or [`BodyError::NotFound`] is
     /// returned. A detached body ([`create_body_detached`](Self::create_body_detached)) counts as
     /// a body of the world and fails with [`BodyError::Detached`], so add or destroy detached
-    /// bodies before a rebase. `rotation` must be a finite unit quaternion and `translation` finite with every
-    /// component at most `2 *` [`limits::MAX_POSITION`] in absolute value, and no new pose or
-    /// velocity may overflow; otherwise [`BodyError::InvalidValue`] is returned. The new positions
+    /// bodies before a rebase. `rotation` must be a finite unit quaternion and `translation` finite, of any length,
+    /// so one call can move the origin across any distance, and no new pose or velocity may
+    /// overflow; otherwise [`BodyError::InvalidValue`] is returned. The new positions
     /// are only checked to be finite. A rotating rebase fails with [`BodyError::RestrictedDofs`]
     /// for the first listed body with fewer than six degrees of freedom: Jolt locks world axes,
     /// which a rotation would move. Every check runs before the first write, so an error leaves
@@ -149,10 +148,8 @@ impl PhysicsWorld {
         if !rotation.is_valid_rotation() {
             return invalid("rebase rotation must be a finite unit quaternion");
         }
-        if !limits::is_frame_displacement(translation) {
-            return invalid(
-                "rebase translation must be finite and at most 2 * limits::MAX_POSITION per axis",
-            );
+        if !translation.is_finite() {
+            return invalid("rebase translation must be finite");
         }
         let frame = FrameChange {
             rotation,

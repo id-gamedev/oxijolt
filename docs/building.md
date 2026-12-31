@@ -12,7 +12,8 @@ Rust bindings are committed, so no build needs LLVM.
 - Rust 1.88 or newer (the `rust-version` of both crates, checked in CI). Raising it is a
   minor release, noted in the changelog.
 - The platform linker Rust needs anyway: the MSVC Build Tools on Windows, `cc` and `libstdc++` on
-  Linux, the Xcode Command Line Tools on macOS.
+  Linux, the Xcode Command Line Tools on macOS. iOS builds need Xcode itself, with its iOS SDKs
+  ([iOS](#ios)).
 - For the download: `curl`. Windows 10 (1803 and later) ships it in `System32`, which is found
   without the `PATH`; macOS ships it; on Linux it has to be on the `PATH`, as it is on most
   systems.
@@ -192,7 +193,7 @@ configuration. The supported targets are those with committed bindings (`build/t
 | Family | Targets |
 |---|---|
 | `msvc` | `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` |
-| `gnu` | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-linux-android`, `aarch64-linux-android`, `x86_64-pc-windows-gnu` |
+| `gnu` | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, `aarch64-apple-darwin`, `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios`, `x86_64-linux-android`, `aarch64-linux-android`, `x86_64-pc-windows-gnu` |
 | `wasm32` | `wasm32-unknown-unknown`, `wasm32-unknown-emscripten`, `wasm32-wasip1` |
 
 Other 32-bit targets and unregistered ones are refused when the build starts.
@@ -201,10 +202,62 @@ Other 32-bit targets and unregistered ones are refused when the build starts.
 tests `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and
 `wasm32-unknown-unknown`; the other targets have bindings that the generator produced
 byte-identical to their family's, but CI does not build or test them. Android cross builds go
-through the NDK's CMake toolchain (`ANDROID_NDK_HOME`).
+through the NDK's CMake toolchain (`ANDROID_NDK_HOME`), iOS builds through Xcode's SDKs
+([iOS](#ios)).
 
 On Windows the native libraries use the same C runtime as the Rust target: the dynamic one (`/MD`)
 by default, the static one (`/MT`) with `-C target-feature=+crt-static`.
+
+## iOS
+
+Both crates build for iOS devices (`aarch64-apple-ios`) and the simulator on Apple silicon
+(`aarch64-apple-ios-sim`) and on Intel Macs (`x86_64-apple-ios`), on a Mac.
+
+- **Toolchain.** Xcode with the iPhoneOS and iPhoneSimulator SDKs (`xcrun --sdk iphoneos
+  --show-sdk-path` finds them), CMake 3.20 or newer, and the Rust target:
+  `rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios`.
+- **Native libraries.** Always the source build: releases have no iOS archives. Without further
+  setup the `cmake` crate names the system (`iOS`) and the SDK (through `SDKROOT`), and CMake
+  builds the target's one architecture with the C++ compiler the `cc` crate finds. Jolt and joltc
+  are then compiled for joltc's default minimum, iOS 11.0 (the arm64 simulator's own minimum is
+  14.0), whatever the app's deployment target is. rustc's default for devices and the Intel
+  simulator is 10.0, so the linker may warn about objects built for a newer iOS than the binary;
+  set `IPHONEOS_DEPLOYMENT_TARGET` to 11.0 or higher, or use the toolchain file.
+- **Toolchain file (recommended).** `crates/oxijolt-sys/ios/ios.toolchain.cmake` compiles them for
+  the app's deployment target instead and lets CMake take Xcode's compiler. It names the system,
+  the SDK (`iphoneos` or `iphonesimulator`), the architecture (`arm64` or `x86_64`) and the
+  deployment target, read from the environment Cargo gives the build script, so one file serves
+  the three targets. The `cmake` crate uses the toolchain file named by
+  `CMAKE_TOOLCHAIN_FILE_<target>`. Copy the file into the app (it is in the `oxijolt-sys` package
+  and in the repository) and name it for each iOS target in the app's `.cargo/config.toml`:
+
+  ```toml
+  [env]
+  CMAKE_TOOLCHAIN_FILE_aarch64_apple_ios = { value = "ios.toolchain.cmake", relative = true }
+  CMAKE_TOOLCHAIN_FILE_aarch64_apple_ios_sim = { value = "ios.toolchain.cmake", relative = true }
+  CMAKE_TOOLCHAIN_FILE_x86_64_apple_ios = { value = "ios.toolchain.cmake", relative = true }
+  ```
+
+  `relative = true` resolves the path from the directory that holds `.cargo/`. Name only iOS
+  targets: the file refuses any other. Other dependencies built with the `cmake` crate for these
+  targets take the same file.
+- **Why a file and not the build script.** A release archive matches only while the native build
+  inputs (`SOURCE_INPUTS` in `build/prebuilt.rs`, which include `build.rs`) give the fingerprint
+  recorded at the release. The fingerprint covers every byte of those files for every target, so
+  iOS code in `build.rs` would stop every target, wasm32 included, from using the current
+  archives. The toolchain file is deliberately not one of those inputs: no release has an iOS
+  archive, so it feeds no archived build, and the archive check is as strict as before. A later
+  release can move it into the build script, since a release records a new fingerprint anyway.
+- **Deployment target.** With the toolchain file, Jolt and joltc are compiled for the deployment
+  target rustc links for, `rustc --print deployment-target --target <target>`, which honours
+  `IPHONEOS_DEPLOYMENT_TARGET`. rustc's defaults are 10.0 for devices and the Intel simulator and
+  14.0 for the Apple silicon simulator. The build script does not rerun when the variable or the
+  toolchain file changes: run `cargo clean -p oxijolt-sys --target <target>` after a change.
+- **Threads.** `WorldSettings::worker_threads` and Jolt's thread pool are available, as on macOS.
+- **Running.** `cargo test --no-run --target aarch64-apple-ios-sim` links the test binaries.
+  Running them needs an iOS Simulator runtime (Xcode, Settings, Components) and a booted
+  simulator, in which `xcrun simctl spawn booted <binary>` starts one. A device needs the binary
+  signed inside an app bundle. CI builds no iOS target.
 
 ## WebAssembly
 

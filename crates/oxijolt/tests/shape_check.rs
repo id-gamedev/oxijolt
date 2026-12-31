@@ -197,17 +197,11 @@ fn held_and_soft_bodies_are_refused() {
     world
         .create_constraint(support, first, &FixedConstraintSettings::default())
         .unwrap();
-    for id in [first, second] {
-        assert_refused(
-            &mut world,
-            id,
-            &shape,
-            None,
-            BodyError::UsedByConstraint(id),
-        );
+    // Bodies that constraints use may change shape, when a dynamic one's new mass properties
+    // pass the constraints' checks.
+    for id in [first, second, support] {
+        assert_accepted(&mut world, id, &shape, None);
     }
-    // A static body that constraints use may change shape.
-    assert_accepted(&mut world, support, &shape, None);
 
     let (mut world, layers) = ragdoll_world(1);
     let ragdoll = world

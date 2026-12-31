@@ -14,10 +14,11 @@ use oxijolt_sys::*;
 /// forces, impulses and contacts do not move the body along them.
 ///
 /// A value must keep a translation axis; this is a rule of this crate, Jolt itself accepts some
-/// rotation-only sets. A body with fewer than six degrees of freedom cannot join a constraint,
-/// carry a vehicle, be a ragdoll part or go through a rotated
-/// [`rebase`](crate::PhysicsWorld::rebase) ([`BodyError::RestrictedDofs`]): their checks assume
-/// an unmasked body.
+/// rotation-only sets. A body with fewer than six degrees of freedom cannot carry a vehicle, be
+/// a ragdoll part or go through a rotated [`rebase`](crate::PhysicsWorld::rebase)
+/// ([`BodyError::RestrictedDofs`]): their checks assume an unmasked body. It can join
+/// constraints, whose checks account for the masking
+/// ([`PhysicsWorld::create_constraint`](crate::PhysicsWorld::create_constraint)).
 ///
 /// ```
 /// use oxijolt::AllowedDofs;
@@ -49,6 +50,8 @@ impl AllowedDofs {
     pub const ROTATION_Z: Self = Self(0b10_0000);
     /// Translation along world X and Y and rotation about world Z: motion in the XY plane.
     pub const PLANE_2D: Self = Self(0b10_0011);
+    /// Rotation about every world axis.
+    pub(crate) const ROTATIONS: Self = Self(0b11_1000);
 
     /// Whether every degree of freedom of `other` is also in `self`.
     pub fn contains(self, other: Self) -> bool {
@@ -58,6 +61,11 @@ impl AllowedDofs {
     /// Whether at least one translation axis is free.
     pub(crate) fn has_translation(self) -> bool {
         self.0 & 0b111 != 0
+    }
+
+    /// Whether at least one rotation axis is free.
+    pub(crate) fn has_rotation(self) -> bool {
+        self.0 & 0b11_1000 != 0
     }
 
     pub(crate) fn to_jph(self) -> JPH_AllowedDOFs {

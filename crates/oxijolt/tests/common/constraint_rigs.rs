@@ -473,7 +473,7 @@ fn limited_y() -> SixDofAxis {
 /// Turns on the velocity motor of `hinge` with the target `velocity`, rad/s.
 fn drive_hinge(world: &mut PhysicsWorld, hinge: ConstraintId<HingeConstraint>, velocity: f32) {
     let mut motor = world.constraint_mut(hinge).unwrap();
-    motor.set_motor_state(MotorState::Velocity);
+    motor.set_motor_state(MotorState::Velocity).unwrap();
     motor.set_target_angular_velocity(velocity).unwrap();
 }
 

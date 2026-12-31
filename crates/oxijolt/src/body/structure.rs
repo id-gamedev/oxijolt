@@ -7,12 +7,13 @@ use super::access::check_box;
 use super::load::require;
 use super::{
     has_finite_inverse, mass_properties, with_locked_body, with_read_locked_body, Activation,
-    BodyMut, MassOverride, MotionType, INERTIA_RULE, KINEMATIC_MESH_MASS_RULE, MESH_DYNAMIC_RULE,
-    SENSOR_SHAPE_RULE, STATIC_SHAPE_RULE,
+    BodyMut, MassOverride, MotionType, INERTIA_RULE, KINEMATIC_MESH_MASS_RULE,
+    KINEMATIC_VS_NON_DYNAMIC_SHAPE_RULE, MESH_DYNAMIC_RULE, SENSOR_SHAPE_RULE, STATIC_SHAPE_RULE,
 };
-use crate::limits::{is_mass, is_vertex_inverse_mass, MASS_RULE};
+use crate::constraint::ReshapedMotion;
+use crate::limits::{check_provided_inertia, is_mass, is_vertex_inverse_mass, MASS_RULE};
 use crate::shape::static_only_leaves_are_meshes_of;
-use crate::{BodyError, RVec3, Shape, Vec3};
+use crate::{AllowedDofs, BodyError, Inertia, RVec3, Shape, Vec3};
 
 /// How a body uses a shape: what decides which shapes and masses it may take.
 #[derive(Clone, Copy, Debug)]
@@ -22,6 +23,9 @@ pub(crate) struct ShapeUse {
     /// become kinematic or dynamic.
     pub(crate) can_move: bool,
     pub(crate) sensor: bool,
+    /// Whether the body pairs kinematic bodies with static and kinematic ones
+    /// (`mCollideKinematicVsNonDynamic`).
+    pub(crate) collide_kinematic_vs_non_dynamic: bool,
     /// The mass, and maybe the inertia, the body is given, or `None` for the shape's own.
     pub(crate) mass: Option<MassOverride>,
 }
@@ -29,15 +33,16 @@ pub(crate) struct ShapeUse {
 /// Checks that a body used as `using` describes may take `shape`, and returns the mass
 /// properties Jolt gives it when it has motion properties (Jolt itself checks none of this).
 ///
-/// A sensor may not use a shape that only static bodies may use (`Shape::MustBeStatic`). A body
+/// A sensor may not use a shape that only static bodies may use (`Shape::MustBeStatic`), and
+/// neither may a body with `mCollideKinematicVsNonDynamic`, whatever its motion type. A body
 /// that can move may use one only when every such leaf is a mesh, given a mass, and only when it
 /// is not dynamic. Jolt cannot collide meshes, heightfields and planes with each other
-/// ("Unsupported shape pair" in `CollisionDispatch`), and such pairs stay out of reach: only bodies that are not
-/// dynamic carry meshes, and Jolt pairs a kinematic body with a static or kinematic one only
-/// with `mCollideKinematicVsNonDynamic`, which this crate does not expose, or with a sensor
-/// (`Body::sFindCollidingPairsCanCollide`), which takes no static-only shape; query, character
-/// and ragdoll shapes refuse static-only shapes. Exposing that switch, or letting sensors take
-/// such shapes, must revisit this rule.
+/// ("Unsupported shape pair" in `CollisionDispatch`), and such pairs stay out of reach: only
+/// bodies that are not dynamic carry meshes, and Jolt pairs a kinematic body with a static or
+/// kinematic one only when one of the two has `mCollideKinematicVsNonDynamic` or is a sensor
+/// (`Body::sFindCollidingPairsCanCollide`); that body takes no static-only shape, so the pair has
+/// at most one. Query, character and ragdoll shapes refuse static-only shapes. Letting sensors or
+/// switched bodies take such shapes must revisit this rule.
 ///
 /// A body that can move also needs mass properties with finite inverses
 /// ([`has_finite_inverse`]), and a dynamic one a mass within `MIN_MASS..=MAX_MASS`.
@@ -47,6 +52,10 @@ pub(crate) fn check_shape_for(
 ) -> Result<Option<JPH_MassProperties>, BodyError> {
     let static_only = shape.must_be_static();
     require(!(using.sensor && static_only), SENSOR_SHAPE_RULE)?;
+    require(
+        !(using.collide_kinematic_vs_non_dynamic && static_only),
+        KINEMATIC_VS_NON_DYNAMIC_SHAPE_RULE,
+    )?;
     if !using.can_move {
         return Ok(None);
     }
@@ -68,11 +77,23 @@ struct ShapeChange {
     motion_type: MotionType,
     can_move: bool,
     sensor: bool,
+    collide_kinematic_vs_non_dynamic: bool,
     /// Whether a dynamic body holds forces or torques added since the last step.
     pending_load: bool,
     bounds: JPH_AABox,
     /// The old shape's centre of mass in the body's space.
     center_of_mass: Vec3,
+    /// The degrees of freedom of a body that can move; [`AllowedDofs::ALL`] for one that
+    /// cannot, which has no motion properties.
+    dofs: AllowedDofs,
+}
+
+/// How far a shape change moves the centre of mass in the body's frame: Jolt's own
+/// subtraction (`Body::UpdateCenterOfMassInternal`), lane by lane in `f32`.
+fn center_of_mass_shift(before: &ShapeChange, shape: &Shape) -> Vec3 {
+    let new = shape.center_of_mass();
+    let old = before.center_of_mass;
+    Vec3::new(new.x - old.x, new.y - old.y, new.z - old.z)
 }
 
 /// Which other bodies a shape change wakes.
@@ -200,12 +221,18 @@ impl BodyMut<'_> {
     /// shape, makes every earlier [`WorldState`](crate::WorldState) unrestorable
     /// ([`StateError::WorldChanged`]).
     ///
-    /// A static body may change shape while constraints use it. The constraints are told how
-    /// far the centre of mass moved (Jolt `Constraint::NotifyShapeChanged`), so their attachment
-    /// points stay where they are in world space up to rounding, also where a point no longer
-    /// lies on the new shape: removing material does not break a weld. The joints keep their
-    /// warm start, motor states and ids. Points given in [`ConstraintSpace::LocalToBodyCom`]
-    /// referred to the old centre of mass; a constraint created afterwards uses the new one.
+    /// A body may change shape while constraints use it. The constraints are told how far the
+    /// centre of mass moved (Jolt `Constraint::NotifyShapeChanged`), so their attachment points
+    /// stay where they are on the body up to rounding, also where a point no longer lies on the
+    /// new shape: removing material does not break a weld. The joints keep their warm start,
+    /// motor states and ids. Points given in [`ConstraintSpace::LocalToBodyCom`] referred to the
+    /// old centre of mass; a constraint created afterwards uses the new one. For a dynamic body
+    /// the checks [`PhysicsWorld::create_constraint`] made against its mass properties run
+    /// again with the new ones: every point a constraint holds it by keeps a lever-arm ratio of
+    /// at most [`limits::MAX_LEVER_ARM_RATIO`], and every frequency-mode spring and motor of
+    /// those constraints fits the new effective mass bound. Each constraint then bounds later
+    /// spring changes by the new mass and inertia
+    /// ([docs/constraints.md#limits-on-what-is-accepted](https://github.com/pockerhead/oxijolt/blob/main/docs/constraints.md#limits-on-what-is-accepted)).
     ///
     /// A character touching the body keeps the sub-shape ids it
     /// read from the old shape until its next update, so
@@ -216,18 +243,20 @@ impl BodyMut<'_> {
     /// runs the same checks:
     /// - [`BodyError::OwnedByCharacter`], [`BodyError::UsedByVehicle`] or
     ///   [`BodyError::OwnedByRagdoll`] for a body that a character, vehicle or ragdoll holds;
-    /// - [`BodyError::UsedByConstraint`] for a kinematic or dynamic body that a constraint
-    ///   uses, whose creation checks used the body's mass, inertia and centre of mass;
     /// - [`BodyError::NotRigidBody`] for a soft body;
-    /// - [`BodyError::InvalidValue`] when the body's motion type, movement capability or sensor
-    ///   flag refuses the shape or mass, as [`PhysicsWorld::create_body`] would refuse them, or
+    /// - [`BodyError::InvalidValue`] when the body's motion type, movement capability, sensor
+    ///   flag or [`collide_kinematic_vs_non_dynamic`](crate::BodyRef::collide_kinematic_vs_non_dynamic)
+    ///   switch refuses the shape or mass, as [`PhysicsWorld::create_body`] would refuse them,
     ///   when a dynamic body holds forces or torques added since the last step (call
-    ///   [`reset_forces`](Self::reset_forces) first).
+    ///   [`reset_forces`](Self::reset_forces) first), or when the new mass properties of a
+    ///   dynamic body fail the lever-arm or spring check of a constraint that uses it.
     ///
     /// [`BodySettings::mass`]: crate::BodySettings::mass
     /// [docs/bodies.md#shape-and-motion-type-changes]: https://github.com/pockerhead/oxijolt/blob/main/docs/bodies.md#shape-and-motion-type-changes
     /// [`PhysicsWorld::remove_body`]: crate::PhysicsWorld::remove_body
     /// [`PhysicsWorld::create_body`]: crate::PhysicsWorld::create_body
+    /// [`PhysicsWorld::create_constraint`]: crate::PhysicsWorld::create_constraint
+    /// [`limits::MAX_LEVER_ARM_RATIO`]: crate::limits::MAX_LEVER_ARM_RATIO
     /// [`StateError::WorldChanged`]: crate::StateError::WorldChanged
     /// [`ConstraintSpace::LocalToBodyCom`]: crate::ConstraintSpace::LocalToBodyCom
     /// [`CharacterRef::ground_compound_child`]: crate::CharacterRef::ground_compound_child
@@ -238,7 +267,53 @@ impl BodyMut<'_> {
         mass: Option<f32>,
         activation: Activation,
     ) -> Result<(), BodyError> {
-        self.change_shape(shape, mass, activation, NeighbourWake::Enclosing)
+        self.change_shape(
+            shape,
+            mass.map(MassOverride::Mass),
+            activation,
+            NeighbourWake::Enclosing,
+        )
+    }
+
+    /// Gives the body a new shape as [`set_shape`](Self::set_shape) does, with `mass` (kg) and
+    /// `inertia` (kg·m² about the new shape's centre of mass, in the body's frame) instead of
+    /// the shape's own mass properties: the mass properties a body created with `shape` and
+    /// [`BodySettings::mass_and_inertia`] would have. Use it to keep a body's provided mass
+    /// properties when its shape changes.
+    ///
+    /// The mass and inertia follow the rules of [`BodySettings::mass_and_inertia`], checked
+    /// also for a static body that cannot move, which ignores them. Fails, changing nothing, as
+    /// `set_shape` does, and with [`BodyError::InvalidValue`] for a mass or inertia
+    /// [`PhysicsWorld::create_body`] would refuse.
+    ///
+    /// [`BodySettings::mass_and_inertia`]: crate::BodySettings::mass_and_inertia
+    /// [`PhysicsWorld::create_body`]: crate::PhysicsWorld::create_body
+    pub fn set_shape_with_mass_and_inertia(
+        &mut self,
+        shape: &Shape,
+        mass: f32,
+        inertia: Inertia,
+        activation: Activation,
+    ) -> Result<(), BodyError> {
+        self.change_shape(
+            shape,
+            Some(MassOverride::MassAndInertia { mass, inertia }),
+            activation,
+            NeighbourWake::Enclosing,
+        )
+    }
+
+    /// Checks whether [`set_shape_with_mass_and_inertia`](Self::set_shape_with_mass_and_inertia)
+    /// with these arguments would succeed, without changing anything, as
+    /// [`check_shape`](Self::check_shape) does for [`set_shape`](Self::set_shape).
+    pub fn check_shape_with_mass_and_inertia(
+        &self,
+        shape: &Shape,
+        mass: f32,
+        inertia: Inertia,
+    ) -> Result<(), BodyError> {
+        self.check_shape_change(shape, Some(MassOverride::MassAndInertia { mass, inertia }))
+            .map(|_| ())
     }
 
     /// Checks whether [`set_shape`](Self::set_shape) with `shape` and `mass` would succeed,
@@ -256,13 +331,16 @@ impl BodyMut<'_> {
     ///   change to kinematic or static and a step in which the body is awake clear them;
     ///   restoring a [`WorldState`](crate::WorldState) that holds the body brings back those of
     ///   the saved state);
-    /// - holders: a character, vehicle, ragdoll or constraint that comes to use the body, or one
-    ///   that is removed (constraints count only for a body that is not static);
+    /// - holders: a character, vehicle or ragdoll that comes to hold the body, or one that is
+    ///   removed;
+    /// - for a dynamic body, the constraints that use it: their points, their springs and
+    ///   motors ([`ConstraintMut`](crate::ConstraintMut) setters change them), and the motion
+    ///   type, mass and inertia of each one's other body;
     /// - presence in the world: once removed, the id fails with [`BodyError::NotFound`].
     ///
     /// Whether the body may move and whether it is a soft body are fixed at creation. Creating,
-    /// changing or removing other bodies does not change the verdict, and neither does a step,
-    /// except by clearing this body's forces.
+    /// changing or removing bodies that share no constraint with this one does not change the
+    /// verdict, and neither does a step, except by clearing this body's forces.
     ///
     /// Use it to decide before a change that cannot be undone, for example to keep the
     /// remainder of a compound whose child splits off when that remainder could not be its new
@@ -272,7 +350,8 @@ impl BodyMut<'_> {
     /// It lives on `BodyMut` because some of the checks (a character, vehicle, ragdoll or
     /// constraint holding the body) read the world beyond the body.
     pub fn check_shape(&self, shape: &Shape, mass: Option<f32>) -> Result<(), BodyError> {
-        self.check_shape_change(shape, mass).map(|_| ())
+        self.check_shape_change(shape, mass.map(MassOverride::Mass))
+            .map(|_| ())
     }
 
     /// Gives the body a new shape as [`set_shape`](Self::set_shape) does, but wakes only the
@@ -306,7 +385,12 @@ impl BodyMut<'_> {
         for &(min, max) in regions {
             check_box(min, max)?;
         }
-        self.change_shape(shape, mass, activation, NeighbourWake::Regions(regions))
+        self.change_shape(
+            shape,
+            mass.map(MassOverride::Mass),
+            activation,
+            NeighbourWake::Regions(regions),
+        )
     }
 
     /// What [`set_shape`](Self::set_shape) and [`set_shape_waking_in`](Self::set_shape_waking_in)
@@ -314,7 +398,7 @@ impl BodyMut<'_> {
     fn change_shape(
         &mut self,
         shape: &Shape,
-        mass: Option<f32>,
+        mass: Option<MassOverride>,
         activation: Activation,
         wake: NeighbourWake<'_>,
     ) -> Result<(), BodyError> {
@@ -336,11 +420,6 @@ impl BodyMut<'_> {
                 Activation::DontActivate.to_jph(),
             )
         };
-        // Jolt's own subtraction (`Body::UpdateCenterOfMassInternal`), lane by lane in f32.
-        let new = shape.center_of_mass();
-        let old = before.center_of_mass;
-        let delta = Vec3::new(new.x - old.x, new.y - old.y, new.z - old.z);
-        self.world.notify_shape_changed(id, delta);
         let after = with_locked_body(self.inner.body_lock_interface, id, |body| {
             let body = body.as_ptr();
             let mut bounds = NO_BOUNDS;
@@ -361,6 +440,8 @@ impl BodyMut<'_> {
             bounds
         })
         .unwrap_or_else(|| unreachable!("`&mut` keeps the body in the world"));
+        self.world
+            .notify_shape_changed(id, center_of_mass_shift(&before, shape));
         // Jolt's `SetShape` invalidated the contact cache of a changed shape itself and left it
         // alone for the same shape, whose mass may have changed. The pending request makes the
         // next simulating step invalidate it either way, also after a restore of a state saved
@@ -381,12 +462,15 @@ impl BodyMut<'_> {
     fn check_shape_change(
         &self,
         shape: &Shape,
-        mass: Option<f32>,
+        mass: Option<MassOverride>,
     ) -> Result<(ShapeChange, Option<JPH_MassProperties>), BodyError> {
         self.check_shape_owner()?;
         self.reject_soft_body()?;
         if let Some(mass) = mass {
-            require(is_mass(mass), MASS_RULE)?;
+            require(is_mass(mass.mass()), MASS_RULE)?;
+            if let Some(tensor) = mass.tensor() {
+                check_provided_inertia(mass.mass(), tensor).map_err(BodyError::InvalidValue)?;
+            }
         }
         let before = self.shape_change()?;
         require(
@@ -399,9 +483,20 @@ impl BodyMut<'_> {
                 motion_type: before.motion_type,
                 can_move: before.can_move,
                 sensor: before.sensor,
-                mass: mass.map(MassOverride::Mass),
+                collide_kinematic_vs_non_dynamic: before.collide_kinematic_vs_non_dynamic,
+                mass,
             },
         )?;
+        if let (MotionType::Dynamic, Some(properties)) = (before.motion_type, &properties) {
+            let motion = ReshapedMotion::new(properties, before.dofs);
+            self.world
+                .check_reshaped_constraints(
+                    self.inner.id,
+                    center_of_mass_shift(&before, shape),
+                    &motion,
+                )
+                .map_err(BodyError::InvalidValue)?;
+        }
         Ok((before, properties))
     }
 
@@ -422,14 +517,12 @@ impl BodyMut<'_> {
         self.world.wake_bodies_near(&enclosing, Some(self.inner.id));
     }
 
-    /// Refuses a body whose shape a character, vehicle, ragdoll or constraint relies on
-    /// (`PhysicsWorld::check_not_owned`), except a static body that only constraints use: a
-    /// static body's mass never reaches them and they are told where its centre of mass moved.
+    /// Refuses a body whose shape a character, vehicle or ragdoll relies on
+    /// (`PhysicsWorld::check_not_owned`). Constraints are told where the centre of mass moved,
+    /// and `check_shape_change` checks them again against a dynamic body's new mass properties.
     fn check_shape_owner(&self) -> Result<(), BodyError> {
         match self.world.check_not_owned(self.inner.id) {
-            Err(BodyError::UsedByConstraint(_)) if self.motion_type() == MotionType::Static => {
-                Ok(())
-            }
+            Err(BodyError::UsedByConstraint(_)) => Ok(()),
             result => result,
         }
     }
@@ -444,7 +537,8 @@ impl BodyMut<'_> {
             let mut center_of_mass = Vec3::ZERO.to_jph();
             // SAFETY: `body` is locked for reading for the duration of the closure, which keeps
             // its shape alive; the getters only read and write the live locals. The accumulated
-            // force and torque are read only from a dynamic body, which has motion properties.
+            // force and torque are read only from a dynamic body and the degrees of freedom only
+            // from a body that can move, which both have motion properties.
             unsafe {
                 let dynamic = JPH_Body_IsDynamic(body);
                 if dynamic {
@@ -453,15 +547,27 @@ impl BodyMut<'_> {
                 }
                 JPH_Body_GetWorldSpaceBounds(body, &mut bounds);
                 JPH_Shape_GetCenterOfMass(JPH_Body_GetShape(body), &mut center_of_mass);
+                let can_move = JPH_Body_CanBeKinematicOrDynamic(body);
+                let dofs = if can_move {
+                    AllowedDofs::from_jph(JPH_MotionProperties_GetAllowedDOFs(
+                        JPH_Body_GetMotionPropertiesUnchecked(body),
+                    ))
+                } else {
+                    AllowedDofs::ALL
+                };
                 ShapeChange {
                     motion_type: MotionType::from_jph(JPH_Body_GetMotionType(body)),
-                    can_move: JPH_Body_CanBeKinematicOrDynamic(body),
+                    can_move,
                     sensor: JPH_Body_IsSensor(body),
+                    collide_kinematic_vs_non_dynamic: JPH_Body_GetCollideKinematicVsNonDynamic(
+                        body,
+                    ),
                     pending_load: dynamic
                         && (Vec3::from_jph(force) != Vec3::ZERO
                             || Vec3::from_jph(torque) != Vec3::ZERO),
                     bounds,
                     center_of_mass: Vec3::from_jph(center_of_mass),
+                    dofs,
                 }
             }
         })
